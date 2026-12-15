@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!--
+  Index.html  –  TRANG CHÍNH (khung của ứng dụng)
+  ---------------------------------------------------------------------------
+  Tệp này chỉ là "khung": nạp giao diện (Css) và các tệp chương trình (Js…).
+  Mỗi tệp Js… phụ trách MỘT nhóm chức năng, muốn sửa chức năng nào thì mở đúng tệp đó:
+    LogoData.html   Logo Sở nhúng sẵn (ảnh dạng chữ base64)
+    JsLoi.html      Phần lõi: khung trang, menu trái, tìm nhanh, hộp thoại, gọi máy chủ
+    JsPhieu.html    Danh sách phiếu (bảng + kanban), chi tiết phiếu, các nút thao tác, form lập phiếu
+    JsThongKe.html  Màn hình Thống kê (ô số liệu, biểu đồ, cảnh báo)
+    JsThietBi.html  Màn hình Thiết bị (danh sách, kiểm kê, xóa mềm, lịch sử)
+    JsBaoCao.html   Báo cáo tổng hợp, In phiếu, trang Quy trình (hướng dẫn)
+    JsAlerts.html   Quản trị › Cảnh báo email (cài đặt, lịch gửi, xem trước, gửi thử)
+    JsAi.html       Trợ lý AI (Gemini): gợi ý lập phiếu, gợi ý cho người duyệt, hỏi đáp, nhận xét thống kê, cài khóa API
+    JsQuanTri.html  Quản trị: người dùng, danh mục, cấu hình, nhập thiết bị từ file, sao lưu
+  Lưu ý: các dòng "include" nằm giữa cặp dấu nhỏ-hơn/lớn-hơn kèm dấu hỏi, ở phần thân trang bên dưới, là lệnh của Apps Script, KHÔNG xóa.
+  (Đừng viết lệnh đó vào ghi chú: Apps Script vẫn chạy lệnh nằm trong ghi chú và sẽ báo lỗi.)
+-->
+<html lang="vi">
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><?= appName ?></title>
+  <?!= include('Css'); ?>
+</head>
+<body>
+  <div id="app"><div class="boot">Đang tải ứng dụng…</div></div>
+  <div id="modal-root"></div>
+  <div id="toast-root" aria-live="polite"></div>
+  <div id="print-root"></div>
+  <div id="busy" class="busy" hidden><div class="spin"></div></div>
+  <?!= include('LogoData'); ?>
+  <?!= include('JsLoi'); ?>
+  <?!= include('JsPhieu'); ?>
+  <?!= include('JsThongKe'); ?>
+  <?!= include('JsThietBi'); ?>
+  <?!= include('JsBaoCao'); ?>
+  <?!= include('JsAi'); ?>
+  <?!= include('JsAlerts'); ?>
+  <?!= include('JsQuanTri'); ?>
+  <script>init();   /* khởi động ứng dụng */</script>
+</body>
+</html>

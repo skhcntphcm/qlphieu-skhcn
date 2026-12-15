@@ -1,0 +1,134 @@
+<script>
+/* ============================================================================
+   JsAi.html  –  GIAO DIỆN TRỢ LÝ AI (Google Gemini)
+   ----------------------------------------------------------------------------
+   Máy chủ: Gemini.gs.  AI CHỈ GỢI Ý – mọi kết quả đều để người dùng xem, sửa, rồi mới bấm lưu / gửi.
+   Chỗ dùng:
+     A. Form lập phiếu: ô "Mô tả bằng lời" → aiDraftBox()
+     B. Chi tiết phiếu (người đang xử lý): nút "Gợi ý AI" → aiSuggestDialog()
+     C. Menu "Trợ lý AI": hỏi đáp về phiếu → viewAi()
+     D. Quản trị › Nhập thiết bị: "Gợi ý ghép cột" (xem JsQuanTri.html, hàm aiMapColumns)
+     E. Thống kê: nút "Nhận xét bằng AI" → aiStatsBox()
+   Quản trị › Trợ lý AI: cài khóa API, bật/tắt, kiểm tra kết nối → adAi()
+   ============================================================================ */
+
+var AI_NOTE = 'AI có thể sai. Hãy kiểm tra lại trước khi dùng; AI chỉ gợi ý, không tự duyệt hay ghi dữ liệu.';
+function aiOn() { return !!(S.d && S.d.config && S.d.config.aiSan); }
+/** Sau mỗi lượt gọi AI: cập nhật số lượt còn lại (hiện cạnh nút) */
+function aiLeftTxt() { var n = S.d.config.aiLuotCon; return n >= 0 ? ' · còn ' + n + ' lượt hôm nay' : ''; }
+function aiUsedOne() { if (S.d.config.aiLuotCon > 0) S.d.config.aiLuotCon--; }
+/** Văn bản thuần của AI → HTML an toàn: thoát ký tự đặc biệt, giữ xuống dòng, đổi **đậm** */
+function aiText(s) { return esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>'); }
+
+/* ---------- A. Form lập phiếu ---------- */
+/** Trả về HTML ô gợi ý (rỗng nếu AI chưa sẵn sàng) */
+function aiDraftHtml() {
+  if (!aiOn()) return '';
+  return '<div class="aibox" id="ai-draft"><div class="aih"><b>✨ Trợ lý AI</b><span class="mut sm">Mô tả bằng lời, AI gợi ý điền phiếu' + aiLeftTxt() + '</span></div>' +
+    '<textarea id="ai-mo" maxlength="2000" rows="2" placeholder="Ví dụ: Máy in phòng em hay kẹt giấy, cần sửa gấp; ngoài ra cần thêm 2 chuột không dây."></textarea>' +
+    '<div class="aif"><button type="button" class="btn sm" id="ai-go">Gợi ý điền phiếu</button><span class="mut sm">' + AI_NOTE + '</span></div><div id="ai-out"></div></div>';
+}
+/** Gắn xử lý. fill = hàm do form cung cấp để áp kết quả vào form */
+function aiDraftBind(fill) {
+  var go = $('#ai-go'); if (!go) return;
+  go.addEventListener('click', function () {
+    var mo = $('#ai-mo').value.trim();
+    if (mo.length < 10) { toast('Hãy mô tả nhu cầu rõ hơn.', true); return; }
+    go.disabled = true;
+    call('api_aiSoanPhieu', S.actAs, { moTa: mo }).then(function (r) {
+      aiUsedOne();
+      if (!r.items.length && !r.nhomTaiSan) { $('#ai-out').innerHTML = '<div class="err">AI chưa hiểu được nhu cầu. Hãy mô tả cụ thể hơn (tên thiết bị, tình trạng).</div>'; return; }
+      fill(r);
+      $('#ai-out').innerHTML = '<div class="okbox">Đã điền gợi ý vào form (' + r.items.length + ' thiết bị). Hãy kiểm tra, bổ sung <b>giá trị dự kiến</b> và sửa lại nếu cần trước khi gửi.</div>';
+    }).catch(function (e) { $('#ai-out').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { go.disabled = false; });
+  });
+}
+
+/* ---------- B. Gợi ý cho người xử lý phiếu ---------- */
+function aiSuggestDialog(ma) {
+  var m = openModal('<div class="md-h"><h2>✨ Gợi ý của AI · ' + esc(ma) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div>' +
+    '<div class="md-b" id="ai-sg"><div class="empty">AI đang đọc phiếu và lịch sử thiết bị…</div></div><div class="md-f"><span class="mut sm" style="margin-right:auto">' + AI_NOTE + '</span><button class="btn" data-close>Đóng</button></div>', 's');
+  call('api_aiGoiYDuyet', S.actAs, ma).then(function (r) {
+    aiUsedOne();
+    $('#ai-sg', m).innerHTML = '<div class="sec"><h3>Tóm tắt</h3><p style="margin:0;white-space:pre-line">' + aiText(r.tomTat) + '</p></div>' +
+      '<div class="sec"><h3>Điểm cần lưu ý</h3>' + (r.luuY.length ? '<ul style="margin:0;padding-left:18px">' + r.luuY.map(function (x) { return '<li>' + aiText(x) + '</li>'; }).join('') + '</ul>' : '<p class="mut" style="margin:0">Không phát hiện điểm bất thường từ dữ liệu hiện có.</p>') + '</div>' +
+      (r.deXuat ? '<div class="sec"><h3>Đề xuất</h3><p style="margin:0;white-space:pre-line">' + aiText(r.deXuat) + '</p></div>' : '');
+  }).catch(function (e) { $('#ai-sg', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+}
+
+/* ---------- C. Màn hình hỏi đáp ---------- */
+var AIQ = { log: [] };
+function viewAi() {
+  if (!aiOn()) { $('#view').innerHTML = '<div class="head"><h2>Trợ lý AI</h2></div><div class="card"><div class="empty">Trợ lý AI chưa được bật. Liên hệ quản trị viên.</div></div>'; return; }
+  var eg = ['Phòng nào có nhiều phiếu nhất năm nay?', 'Phiếu nào đang chờ xử lý lâu nhất?', 'Tổng giá trị các phiếu đã hoàn thành theo từng nhóm tài sản?'];
+  $('#view').innerHTML = '<div class="head"><h2>Trợ lý AI</h2></div>' +
+    '<div class="card"><p class="hint" style="margin-top:0">Hỏi bằng tiếng Việt về các phiếu <b>bạn có quyền xem</b>. ' + AI_NOTE + '</p>' +
+    '<div id="aiq-log"></div>' +
+    '<form id="aiq-f" class="aiqf"><input type="text" id="aiq-q" maxlength="500" placeholder="Nhập câu hỏi…" aria-label="Câu hỏi cho trợ lý AI"><button class="btn pri" id="aiq-go">Hỏi</button></form>' +
+    '<div class="aiq-eg">' + eg.map(function (x) { return '<button type="button" class="chipb" data-eg="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>' +
+    '<p class="mut sm" id="aiq-left" style="margin:8px 0 0">' + aiLeftTxt().replace(/^ · /, '') + '</p></div>';
+  var draw = function () {
+    $('#aiq-log').innerHTML = AIQ.log.map(function (x) {
+      return '<div class="aiq-q">' + esc(x.q) + '</div><div class="aiq-a' + (x.err ? ' bad' : '') + '">' + (x.pending ? 'Đang suy nghĩ…' : aiText(x.a)) + (x.cat ? '<div class="mut sm">Lưu ý: chỉ xét các phiếu mới nhất; phần cũ hơn không có trong chi tiết.</div>' : '') + '</div>';
+    }).join('');
+    var l = $('#aiq-left'); if (l) l.textContent = aiLeftTxt().replace(/^ · /, '');
+  };
+  var ask = function (q) {
+    q = String(q || '').trim(); if (q.length < 4) return;
+    var rec = { q: q, a: '', pending: true }; AIQ.log.push(rec); if (AIQ.log.length > 20) AIQ.log.shift(); $('#aiq-q').value = ''; draw();
+    $('#aiq-go').disabled = true;
+    call('api_aiHoiDap', S.actAs, q).then(function (r) { aiUsedOne(); rec.a = r.tra_loi; rec.cat = r.biCat; })
+      .catch(function (e) { rec.a = e.message; rec.err = true; })
+      .then(function () { rec.pending = false; draw(); var b = $('#aiq-go'); if (b) b.disabled = false; });
+  };
+  $('#aiq-f').addEventListener('submit', function (e) { e.preventDefault(); ask($('#aiq-q').value); });
+  $$('[data-eg]').forEach(function (b) { b.addEventListener('click', function () { ask(b.getAttribute('data-eg')); }); });
+  draw();
+}
+
+/* ---------- E. Nhận xét thống kê ---------- */
+function aiStatsHtml() {
+  if (!aiOn()) return '';
+  return '<div class="card aibox" id="ai-stats"><div class="aih"><b>✨ Nhận xét bằng AI</b><span class="mut sm">Theo bộ lọc đang chọn' + aiLeftTxt() + '</span></div>' +
+    '<div class="aif"><button type="button" class="btn sm" id="ai-sgo">Viết nhận xét số liệu</button><span class="mut sm">' + AI_NOTE + '</span></div><div id="ai-sout"></div></div>';
+}
+function aiStatsBind(params) {
+  var b = $('#ai-sgo'); if (!b) return;
+  b.addEventListener('click', function () {
+    b.disabled = true; $('#ai-sout').innerHTML = '<div class="empty">AI đang phân tích số liệu…</div>';
+    call('api_aiBaoCao', S.actAs, params()).then(function (r) { aiUsedOne(); $('#ai-sout').innerHTML = '<div class="note" style="margin-top:10px">' + aiText(r.nhanXet) + '</div>'; })
+      .catch(function (e) { $('#ai-sout').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; }).then(function () { b.disabled = false; });
+  });
+}
+
+/* ---------- Quản trị › Trợ lý AI ---------- */
+function adAi() {
+  call('api_adminAiStatus', S.actAs).then(function (s) {
+    $('#ad-body').innerHTML = '<div class="card"><h3>Trợ lý AI (Google Gemini)</h3><div id="aierr"></div>' +
+      '<dl class="kv"><dt>Trạng thái</dt><dd>' + (s.bat ? '<b style="color:var(--green-d)">Đang bật</b>' : '<b>Đang tắt</b>') + '</dd>' +
+      '<dt>Khóa API</dt><dd>' + (s.coKhoa ? 'Đã cài (không hiển thị lại)' : '<b style="color:var(--red)">Chưa cài</b>') + '</dd>' +
+      '<dt>Model</dt><dd>' + esc(s.model) + '</dd><dt>Giới hạn / người / ngày</dt><dd>' + (s.gioiHan || 'Không giới hạn') + '</dd>' +
+      '<dt>Hôm nay</dt><dd>' + s.luotHomNay + ' lượt (' + s.soNguoiHomNay + ' người)</dd></dl>' +
+      '<div class="fg"><label class="l" for="ai-key">Khóa API Gemini</label><input type="password" id="ai-key" autocomplete="off" placeholder="Dán khóa (AIza…) – để trống rồi bấm Lưu để xóa khóa">' +
+      '<div class="hint">Lấy khóa tại Google AI Studio (aistudio.google.com) bằng tài khoản của Sở. Khóa chỉ lưu trong Script Properties của dự án, không nằm trong Google Sheet và không gửi về trình duyệt.</div></div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="ai-ksave">Lưu khóa</button><button class="btn" id="ai-test">Kiểm tra kết nối</button>' +
+      '<button class="btn" id="ai-cfg">Bật/tắt, đổi model, giới hạn (Cấu hình)</button></div><div id="ai-tout" style="margin-top:12px"></div>' +
+      '<p class="hint">Các khóa cấu hình: <b>AI_BAT</b> (TRUE/FALSE), <b>AI_MODEL</b>, <b>AI_GIOI_HAN_NGAY</b>. Mỗi lượt gọi được ghi vào Nhật ký (không ghi nội dung). Nội dung phiếu được gửi tới Google Gemini khi người dùng dùng tính năng AI.</p></div>';
+    $('#ai-ksave').addEventListener('click', function () {
+      var k = $('#ai-key').value.trim();
+      if (!k && !confirm('Xóa khóa API Gemini? Trợ lý AI sẽ ngừng hoạt động.')) return;
+      call('api_adminAiSaveKey', S.actAs, k).then(function () { toast(k ? 'Đã lưu khóa.' : 'Đã xóa khóa.'); return adminRefresh(); }).then(adAi)
+        .catch(function (e) { $('#aierr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+    });
+    $('#ai-cfg').addEventListener('click', function () { AD.tab = 'config'; $$('[data-at]').forEach(function (x) { x.setAttribute('aria-selected', String(x.getAttribute('data-at') === 'config')); }); adminBody(); });
+    $('#ai-test').addEventListener('click', function () {
+      $('#ai-tout').innerHTML = '<div class="empty">Đang kiểm tra…</div>';
+      call('api_adminAiTest', S.actAs).then(function (r) {
+        $('#ai-tout').innerHTML = '<div class="' + (r.modelCoTrongDs ? 'okbox' : 'err') + '">Kết nối được. Model đang dùng: <b>' + esc(r.model) + '</b>, AI trả lời: “' + esc(r.traLoi) + '”.' +
+          (r.modelCoTrongDs ? '' : '\nModel này KHÔNG có trong danh sách dưới đây; nên đổi AI_MODEL sang một model trong danh sách.') + (r.ghiChu ? '\n' + esc(r.ghiChu) : '') + '</div>' +
+          (r.models.length ? '<p class="hint">Model dùng được với khóa này: ' + r.models.map(function (x) { return '<code>' + esc(x) + '</code>'; }).join(', ') + '</p>' : '');
+      }).catch(function (e) { $('#ai-tout').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+    });
+  }).catch(fail);
+}
+</script>

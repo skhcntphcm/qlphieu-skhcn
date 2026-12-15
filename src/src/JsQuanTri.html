@@ -1,0 +1,426 @@
+<script>
+/* ============================================================================
+   JsQuanTri.html  –  MÀN HÌNH "QUẢN TRỊ" (chỉ tài khoản có vai trò Quản trị)
+   ----------------------------------------------------------------------------
+   CÓ 5 THẺ (tab):
+     1. Người dùng     Thêm / sửa người dùng: vai trò, phòng, bộ phận xử lý, phạm vi xem, khóa tài khoản.
+     2. Danh mục       Sửa các danh sách chọn (phòng ban, nhóm tài sản, bộ phận, loại thiết bị…).
+     3. Cấu hình       Sửa thông số (ngưỡng duyệt, gửi email, logo, thời hạn lưu…). Có hiệu lực ngay.
+     4. Nhập thiết bị  Nhập danh sách thiết bị từ file CSV (xuất từ Excel): XEM TRƯỚC → xác nhận → áp dụng.
+     5. Sao lưu        Sao lưu danh sách thiết bị, khôi phục, dọn thiết bị đã xóa quá hạn lưu.
+   Tất cả việc kiểm tra quyền và dữ liệu do máy chủ làm (Admin.gs, Inventory.gs); màn hình chỉ thu thập và hiển thị.
+
+   MUỐN SỬA GÌ?
+   - Thêm/bớt một thẻ: sửa mảng ADMIN_TABS và hàm adminBody().
+   - Đổi cột file CSV nhập vào: sửa bảng CSV_MAP (tiêu đề cột trong file → tên cột trong hệ thống).
+   ============================================================================ */
+
+var ADMIN_TABS = [['users', 'Người dùng'], ['catalog', 'Danh mục'], ['config', 'Cấu hình'], ['import', 'Nhập thiết bị'], ['ai', 'Trợ lý AI'], ['alert', 'Cảnh báo email'], ['backup', 'Sao lưu']];
+var AD = { tab: 'users', rows: null, preview: null, mode: 'MERGE' };
+
+/** Tiêu đề cột trong file CSV (viết thường) → tên cột trong hệ thống */
+var CSV_MAP = {
+  'phòng': 'phong', 'nhóm': 'nhom', 'người sử dụng': 'nguoiSuDung', 'loại thiết bị': 'loaiThietBi', 'tên thiết bị': 'tenThietBi',
+  'cấu hình': 'cauHinh', 'số lượng': 'soLuong', 'tình trạng': 'tinhTrang', 'ghi chú': 'ghiChu'
+};
+
+function viewAdmin() {
+  $('#view').innerHTML = '<div class="head"><h2>Quản trị</h2><a class="btn" style="text-decoration:none" href="' + esc(S.d.sheetUrl || '#') + '" target="_blank" rel="noopener">Mở Google Sheet dữ liệu</a></div>' +
+    '<div class="subtabs" role="tablist">' + ADMIN_TABS.map(function (t) {
+      return '<button role="tab" data-at="' + t[0] + '" aria-selected="' + (AD.tab === t[0]) + '">' + t[1] + '</button>';
+    }).join('') + '</div><div id="ad-body"></div>';
+  $$('[data-at]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      AD.tab = b.getAttribute('data-at');
+      $$('[data-at]').forEach(function (x) { x.setAttribute('aria-selected', String(x === b)); });
+      adminBody();
+    });
+  });
+  adminBody();
+}
+function adminBody() {
+  ({ users: adUsers, catalog: adCatalog, config: adConfig, import: adImport, ai: adAi, alert: adAlert, backup: adBackup }[AD.tab] || adUsers)();
+}
+/** Sau khi lưu: tải lại dữ liệu khởi tạo (để danh mục/cấu hình mới có hiệu lực ngay) rồi vẽ lại thẻ hiện tại */
+function adminRefresh() { return init(); }
+
+/* ============================================================================
+   THẺ 1: NGƯỜI DÙNG
+   ============================================================================ */
+function adUsers() {
+  call('api_adminUsers', S.actAs).then(function (users) {
+    S.d.users = users;
+    var d = S.d;
+    $('#ad-body').innerHTML = '<div class="card"><div class="head"><h3>Người dùng (' + users.length + ')</h3><div class="itbar"><button class="btn" id="u-exp">⬇ Xuất CSV</button><button class="btn" id="u-imp">⬆ Nhập CSV</button><button class="btn pri" id="u-new">+ Thêm người dùng</button></div></div>' +
+      '<p class="hint" style="margin-top:0">Người dùng đăng nhập bằng <b>tên đăng nhập + mật khẩu</b> của ứng dụng (không cần tài khoản Google). Quản trị tạo tài khoản và cấp mật khẩu tạm; người dùng sẽ phải đổi mật khẩu ở lần đăng nhập đầu. Một người có thể có nhiều vai trò.</p>' +
+      '<div class="tw"><table class="tbl"><thead><tr><th>Họ tên</th><th>Tên đăng nhập</th><th>Chức vụ</th><th>Phòng</th><th>Vai trò</th><th>Bộ phận</th><th>Phạm vi xem</th><th>Trạng thái</th><th></th></tr></thead><tbody>' +
+      users.map(function (u, i) {
+        var st = !u.active ? '<span class="badge t-gray">Đã khóa</span>'
+          : u.biKhoa ? '<span class="badge t-red">Khóa tạm (sai MK)</span>'
+          : !u.daCoMK ? '<span class="badge t-amber">Chưa có mật khẩu</span>'
+          : u.doiMK ? '<span class="badge t-amber">Chờ đổi mật khẩu</span>' : '<span class="badge t-green">Hoạt động</span>';
+        return '<tr><td>' + esc(u.ten) + '</td><td>' + esc(u.email) + '</td><td>' + esc(u.chucVu) + '</td><td>' + esc(u.phong) + '</td><td>' +
+          u.roles.map(function (r) { return esc(d.roleLabels[r] || r); }).join(', ') + '</td><td>' + esc(u.boPhan) + '</td>' +
+          '<td>' + ((u.phamVi || []).length ? esc(u.phamVi.join('; ')) : 'Tất cả') + '</td>' +
+          '<td>' + st + '</td>' +
+          '<td><button class="btn sm" data-eu="' + i + '">Sửa</button></td></tr>';
+      }).join('') + '</tbody></table></div></div>';
+    $('#u-new').addEventListener('click', function () { userDialog(null); });
+    $('#u-exp').addEventListener('click', function () { exportUsersCsv(users); });
+    $('#u-imp').addEventListener('click', userImportDialog);
+    $$('[data-eu]').forEach(function (b) { b.addEventListener('click', function () { userDialog(users[+b.getAttribute('data-eu')]); }); });
+  }).catch(fail);
+}
+
+/* ---------- NHẬP / XUẤT NGƯỜI DÙNG (CSV) ---------- */
+var USER_CSV_HEAD = ['Tên đăng nhập', 'Họ tên', 'Chức vụ', 'Phòng / đơn vị', 'Vai trò', 'Kích hoạt', 'Bộ phận', 'Phạm vi xem', 'Email nhận thông báo', 'Mật khẩu tạm (không bắt buộc)'];
+var USER_CSV_MAP = { 'tên đăng nhập': 'username', 'họ tên': 'ten', 'chức vụ': 'chucVu', 'phòng / đơn vị': 'phong', 'phòng': 'phong', 'vai trò': 'vaiTro',
+  'kích hoạt': 'kichHoat', 'bộ phận': 'boPhan', 'phạm vi xem': 'phamVi', 'email nhận thông báo': 'mail', 'mật khẩu tạm (không bắt buộc)': 'matKhau', 'mật khẩu tạm': 'matKhau' };
+
+/** Lưu một bảng (mảng các dòng) thành tệp CSV UTF-8 có BOM để Excel đọc đúng tiếng Việt */
+function saveCsv(rows, filename) {
+  var q = function (v) { v = v === null || v === undefined ? '' : String(v); if (/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+  var blob = new Blob(['﻿' + rows.map(function (r) { return r.map(q).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+}
+
+/** Xuất danh sách người dùng hiện có (KHÔNG có mật khẩu); sửa rồi nhập lại bằng chế độ "Cập nhật" */
+function exportUsersCsv(users) {
+  var rows = [USER_CSV_HEAD].concat(users.map(function (u) {
+    return [u.email, u.ten, u.chucVu, u.phong, (u.roles || []).join(','), u.active ? 'TRUE' : 'FALSE', u.boPhan, (u.phamVi || []).length ? u.phamVi.join(';') : 'TATCA', u.mail || '', ''];
+  }));
+  saveCsv(rows, 'nguoi-dung-' + todayStr() + '.csv');
+}
+
+function downloadUserTemplate() {
+  var c = S.d.catalog, ph = (c.PhongBan || [])[2] || (c.PhongBan || [])[0] || '';
+  saveCsv([USER_CSV_HEAD,
+    ['nva.skhcn', 'Nguyễn Văn A', 'Chuyên viên', ph, 'CANBO', 'TRUE', '', ph, 'nva.skhcn@tphcm.gov.vn', ''],
+    ['ttb.skhcn', 'Trần Thị B', 'Trưởng phòng', ph, 'CANBO,TRUONGPHONG', 'TRUE', '', ph, '', '']], 'mau-nhap-nguoi-dung.csv');
+}
+
+function userImportDialog() {
+  var rows = null, preview = null;
+  var m = openModal('<div class="md-h"><h2>Nhập người dùng từ file CSV</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+    '<p class="hint" style="margin-top:0">Cột bắt buộc: <b>Tên đăng nhập, Họ tên, Phòng / đơn vị</b>. Các cột khác: Chức vụ, Vai trò (' + Object.keys(S.d.roleLabels).join(', ') + '; nhiều vai cách nhau dấu phẩy), Kích hoạt (TRUE/FALSE), Bộ phận, Phạm vi xem (TATCA hoặc các phòng cách nhau dấu ;), Email nhận thông báo, Mật khẩu tạm. Tên phòng / bộ phận phải đúng danh mục. Người mới không ghi mật khẩu sẽ nhận <b>mật khẩu mặc định</b> (Cấu hình › MAT_KHAU_MAC_DINH) và phải đổi ở lần đăng nhập đầu.</p>' +
+    '<p style="margin:0 0 10px"><button class="btn" id="ui-mau">⬇ Tải file mẫu (CSV)</button></p><div id="ui-err"></div>' +
+    '<div class="fg"><label class="l" for="ui-file">Chọn file CSV (UTF-8)</label><input type="file" id="ui-file" accept=".csv,text/csv"></div>' +
+    '<div class="fg"><label class="l">Cách nhập</label><label class="cb"><input type="radio" name="ui-mode" value="ADD" checked> Chỉ thêm người mới (người đã có: bỏ qua, giữ nguyên vai trò và mật khẩu)</label>' +
+    '<label class="cb"><input type="radio" name="ui-mode" value="UPDATE"> Thêm mới và cập nhật thông tin người đã có (giữ nguyên mật khẩu)</label></div>' +
+    '<div id="ui-info" class="hint"></div><div id="ui-out"></div></div>' +
+    '<div class="md-f"><button class="btn" data-close>Đóng</button><button class="btn" id="ui-prev" disabled>Xem trước</button><button class="btn ok" id="ui-go" disabled>Áp dụng</button></div>', 'm');
+  var mode = function () { return $('input[name="ui-mode"]:checked', m).value; };
+  $('#ui-mau', m).addEventListener('click', downloadUserTemplate);
+  $('#ui-file', m).addEventListener('change', function (e) {
+    var f = e.target.files && e.target.files[0]; if (!f) return;
+    var fr = new FileReader();
+    fr.onload = function () {
+      var t = parseCsv(String(fr.result)); preview = null; $('#ui-go', m).disabled = true; $('#ui-out', m).innerHTML = '';
+      if (!t.length) { rows = null; $('#ui-err', m).innerHTML = '<div class="err">File trống.</div>'; return; }
+      var map = t[0].map(function (h) { return USER_CSV_MAP[String(h).trim().toLowerCase()] || ''; });
+      var miss = ['username', 'ten', 'phong'].filter(function (k) { return map.indexOf(k) < 0; });
+      if (miss.length) { rows = null; $('#ui-prev', m).disabled = true; $('#ui-err', m).innerHTML = '<div class="err">File thiếu cột bắt buộc (Tên đăng nhập, Họ tên, Phòng / đơn vị). Kiểm tra dòng tiêu đề.</div>'; return; }
+      rows = t.slice(1).filter(function (r) { return r.some(function (c) { return String(c).trim(); }); }).map(function (r) {
+        var o = {}; map.forEach(function (k, i) { if (k) o[k] = r[i] === undefined ? '' : r[i]; }); return o;
+      });
+      $('#ui-err', m).innerHTML = ''; $('#ui-info', m).textContent = 'Đã đọc ' + rows.length + ' dòng từ file “' + f.name + '”.'; $('#ui-prev', m).disabled = !rows.length;
+    };
+    fr.readAsText(f, 'UTF-8');
+  });
+  $$('input[name="ui-mode"]', m).forEach(function (x) { x.addEventListener('change', function () { preview = null; $('#ui-go', m).disabled = true; $('#ui-out', m).innerHTML = ''; }); });
+  $('#ui-prev', m).addEventListener('click', function () {
+    call('api_adminImportUsers', S.actAs, rows, mode(), false).then(function (r) {
+      preview = r;
+      $('#ui-out', m).innerHTML = '<div class="' + (r.soLoi ? 'err' : 'okbox') + '"><b>Kết quả xem trước (chưa ghi):</b> thêm mới ' + r.them + ', cập nhật ' + r.capNhat + ', bỏ qua ' + r.boQua + ', lỗi ' + r.soLoi +
+        (r.loi.length ? '<ul>' + r.loi.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+      $('#ui-go', m).disabled = !!r.soLoi || !(r.them || r.capNhat);
+    }).catch(fail);
+  });
+  $('#ui-go', m).addEventListener('click', function () {
+    if (!preview || preview.soLoi) return;
+    var i = 0, N = 20, tot = { them: 0, capNhat: 0, boQua: 0 };      // gửi từng nhóm nhỏ vì băm mật khẩu khá chậm
+    $('#ui-go', m).disabled = true; $('#ui-prev', m).disabled = true;
+    (function next() {
+      if (i >= rows.length) {
+        $('#ui-out', m).innerHTML = '<div class="okbox"><b>Đã nhập xong:</b> thêm mới ' + tot.them + ', cập nhật ' + tot.capNhat + ', bỏ qua ' + tot.boQua + '.</div>';
+        toast('Đã nhập người dùng.'); adUsers(); return;
+      }
+      $('#ui-info', m).textContent = 'Đang nhập ' + Math.min(i + N, rows.length) + '/' + rows.length + '…';
+      call('api_adminImportUsers', S.actAs, rows.slice(i, i + N), mode(), true).then(function (r) {
+        tot.them += r.them; tot.capNhat += r.capNhat; tot.boQua += r.boQua; i += N; next();
+      }).catch(function (e) {
+        fail(e);
+        $('#ui-out', m).innerHTML = '<div class="err">Dừng ở dòng ' + (i + 2) + '. Đã nhập trước đó: thêm ' + tot.them + ', cập nhật ' + tot.capNhat + '. Bấm “Xem trước” rồi “Áp dụng” lại để nhập phần còn lại (người đã có được bỏ qua).</div>';
+        $('#ui-prev', m).disabled = false;
+      });
+    })();
+  });
+}
+
+function userDialog(u) {
+  var d = S.d, c = d.catalog, edit = !!u; u = u || { roles: ['CANBO'], active: true, phamVi: [] };
+  var all = !(u.phamVi || []).length;
+  var m = openModal('<div class="md-h"><h2>' + (edit ? 'Sửa người dùng' : 'Thêm người dùng') + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b"><div id="uerr"></div>' +
+    '<div class="grid2"><div class="fg"><label class="l" for="u-email">Tên đăng nhập <span class="req">*</span></label><input type="text" id="u-email" autocapitalize="none" spellcheck="false" maxlength="50" placeholder="vd nttoan.skhcn" value="' + esc(u.email || '') + '"' + (edit ? ' readonly' : '') + '>' +
+    '<div class="hint">3–50 ký tự: chữ không dấu, số, dấu chấm, gạch dưới. Không đổi được sau khi tạo.</div></div>' +
+    '<div class="fg"><label class="l" for="u-mail">Email nhận thông báo (tùy chọn)</label><input type="email" id="u-mail" maxlength="100" value="' + esc(u.mail || '') + '"><div class="hint">Chỉ để nhận email thông báo; không dùng để đăng nhập.</div></div>' +
+    '<div class="fg"><label class="l" for="u-pw">' + (edit ? 'Đặt lại mật khẩu (để trống = giữ nguyên)' : 'Mật khẩu tạm') + (edit ? '' : ' <span class="req">*</span>') + '</label><input type="text" id="u-pw" autocomplete="off" maxlength="100" placeholder="Tối thiểu 8 ký tự, có chữ và số">' +
+    '<label class="cb"><input type="checkbox" id="u-rnd"> Tự tạo mật khẩu ngẫu nhiên</label>' + (edit ? '<label class="cb"><input type="checkbox" id="u-unlock"> Mở khóa tạm (đặt lại số lần nhập sai)</label>' : '') +
+    '<div class="hint">Người dùng phải đổi mật khẩu này ở lần đăng nhập đầu tiên.</div></div>' +
+    '<div class="fg"><label class="l" for="u-ten">Họ và tên <span class="req">*</span></label><input type="text" id="u-ten" maxlength="100" value="' + esc(u.ten || '') + '"></div>' +
+    '<div class="fg"><label class="l" for="u-cv">Chức vụ</label><input type="text" id="u-cv" maxlength="100" value="' + esc(u.chucVu || '') + '"></div>' +
+    '<div class="fg"><label class="l" for="u-ph">Phòng / đơn vị</label><select id="u-ph">' + opts(c.PhongBan, u.phong, '— Chưa chọn —') + '</select></div>' +
+    '<div class="fg"><label class="l" for="u-bp">Bộ phận xử lý (cho người thuộc CNTT, Hành chính…)</label><select id="u-bp">' + opts(c.BoPhan, u.boPhan, '— Không —') + '</select></div>' +
+    '<div class="fg"><label class="l">Tình trạng tài khoản</label><label class="cb"><input type="checkbox" id="u-act"' + (u.active ? ' checked' : '') + '> Đang hoạt động (bỏ chọn để khóa)</label></div></div>' +
+    '<div class="fg"><label class="l">Vai trò <span class="req">*</span></label>' + Object.keys(d.roleLabels).map(function (r) {
+      return '<label class="cb"><input type="checkbox" name="u-role" value="' + r + '"' + (u.roles.indexOf(r) >= 0 ? ' checked' : '') + '> ' + esc(d.roleLabels[r]) + '</label>';
+    }).join('') + '</div>' +
+    '<div class="fg"><label class="l">Phạm vi xem (dành cho Văn phòng / lãnh đạo Sở)</label>' +
+    '<label class="cb"><input type="radio" name="u-pv" value="all"' + (all ? ' checked' : '') + '> Tất cả các phòng</label>' +
+    '<label class="cb"><input type="radio" name="u-pv" value="sel"' + (all ? '' : ' checked') + '> Chỉ các phòng được chọn:</label>' +
+    '<div id="u-pvl" style="margin-top:6px">' + (c.PhongBan || []).map(function (p) {
+      return '<label class="cb"><input type="checkbox" name="u-pp" value="' + esc(p) + '"' + ((u.phamVi || []).indexOf(p) >= 0 ? ' checked' : '') + '> ' + esc(p) + '</label>';
+    }).join('') + '</div><div class="hint">Phạm vi này giới hạn phiếu, thống kê, báo cáo và thiết bị mà người đó được xem.</div></div></div>' +
+    '<div class="md-f"><button class="btn" data-close>Hủy</button><button class="btn pri" id="u-save">Lưu</button></div>', 'm');
+  $('#u-save', m).addEventListener('click', function () {
+    var pv = $('input[name="u-pv"]:checked', m).value;
+    var sel = $$('input[name="u-pp"]:checked', m).map(function (x) { return x.value; });
+    var data = {
+      email: $('#u-email', m).value, mail: $('#u-mail', m).value, matKhau: $('#u-pw', m).value, taoMK: $('#u-rnd', m).checked,
+      moKhoa: !!($('#u-unlock', m) && $('#u-unlock', m).checked), ten: $('#u-ten', m).value, chucVu: $('#u-cv', m).value, phong: $('#u-ph', m).value, boPhan: $('#u-bp', m).value,
+      roles: $$('input[name="u-role"]:checked', m).map(function (x) { return x.value; }), active: $('#u-act', m).checked,
+      phamVi: pv === 'sel' && sel.length ? sel.join(';') : 'TATCA'
+    };
+    if (pv === 'sel' && !sel.length) { $('#uerr', m).innerHTML = '<div class="err">Chọn ít nhất một phòng, hoặc chọn “Tất cả các phòng”.</div>'; return; }
+    call('api_adminSaveUser', S.actAs, data).then(function (r) {
+      closeModal(m); toast('Đã lưu người dùng.');
+      // Mật khẩu tạm chỉ hiện MỘT lần ở đây: quản trị chuyển cho người dùng (không lưu dạng chữ ở đâu cả)
+      if (r && r.matKhauTam) {
+        openModal('<div class="md-h"><h2>Mật khẩu tạm</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+          '<p>Tài khoản <b>' + esc(data.email) + '</b>. Mật khẩu tạm (chỉ hiện một lần, hãy ghi lại và chuyển cho người dùng):</p>' +
+          '<p style="font-size:22px;font-family:monospace;user-select:all;padding:10px;background:#f1f5f9;border-radius:8px;text-align:center">' + esc(r.matKhauTam) + '</p>' +
+          '<div class="hint">Người dùng sẽ phải đổi mật khẩu ở lần đăng nhập đầu.</div></div><div class="md-f"><button class="btn pri" data-close>Đã ghi lại</button></div>', 's');
+      }
+      return adminRefresh();
+    })
+      .catch(function (e) { $('#uerr', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/* ============================================================================
+   THẺ 2: DANH MỤC
+   ============================================================================ */
+var CATALOG_NOTE = {
+  NhomTaiSan: 'Cột “BoPhanMacDinh” đi THEO CẶP với cột này, cùng thứ tự dòng: nhóm ở dòng 1 dùng bộ phận mặc định ở dòng 1. Khi thêm/bớt nhóm, sửa luôn BoPhanMacDinh cho khớp.',
+  BoPhanMacDinh: 'Cùng thứ tự với NhomTaiSan: dòng n là bộ phận mặc định của nhóm ở dòng n. Tên bộ phận phải có trong danh sách “BoPhan”.',
+  BoPhan: 'Thêm bộ phận xử lý mới tại đây (vd “Kỹ thuật”). Sau đó cấp cho người dùng tương ứng ở thẻ Người dùng (vai trò “Bộ phận xử lý”).',
+  LoaiDeNghi: 'Lưu ý: “Cấp phát” chỉ dùng cho nhóm Văn phòng phẩm (quy định trong chương trình).'
+};
+function adCatalog() {
+  var cat = S.d.catalog, keys = Object.keys(cat);
+  if (!AD.cat || keys.indexOf(AD.cat) < 0) AD.cat = keys[0];
+  $('#ad-body').innerHTML = '<div class="card"><h3>Danh mục</h3><div class="grid2"><div class="fg"><label class="l" for="c-key">Chọn danh mục</label><select id="c-key">' +
+    keys.map(function (k) { return '<option' + (k === AD.cat ? ' selected' : '') + '>' + esc(k) + '</option>'; }).join('') + '</select></div><div></div></div>' +
+    '<div id="cerr"></div><div class="fg"><label class="l" for="c-val">Các mục (mỗi dòng một mục)</label><textarea id="c-val" style="min-height:240px"></textarea>' +
+    '<div class="hint" id="c-note"></div></div><button class="btn pri" id="c-save">Lưu danh mục</button></div>';
+  function fill() {
+    AD.cat = $('#c-key').value;
+    $('#c-val').value = (cat[AD.cat] || []).join('\n');
+    $('#c-note').textContent = CATALOG_NOTE[AD.cat] || 'Mỗi dòng là một lựa chọn trong danh sách xổ xuống. Không để trùng, không để trống.';
+  }
+  $('#c-key').addEventListener('change', fill); fill();
+  $('#c-save').addEventListener('click', function () {
+    var list = $('#c-val').value.split('\n').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+    call('api_adminSaveCatalog', S.actAs, AD.cat, list).then(function () { toast('Đã lưu danh mục ' + AD.cat); return adminRefresh(); })
+      .catch(function (e) { $('#cerr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/* ============================================================================
+   THẺ 3: CẤU HÌNH
+   ============================================================================ */
+function adConfig() {
+  call('api_adminConfig', S.actAs).then(function (rows) {
+    var input = function (r) {
+      var v = r.value === null || r.value === undefined ? '' : r.value;
+      if (r.key === 'BUOC_LANH_DAO') return '<select data-ck="' + r.key + '">' + ['LUON', 'NGUONG', 'KHONG'].map(function (x) { return '<option' + (String(v).toUpperCase() === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>';
+      if (r.key === 'GUI_EMAIL' || r.key === 'CHO_PHEP_TU_DUYET' || r.key === 'AI_BAT') return '<select data-ck="' + r.key + '">' + ['TRUE', 'FALSE'].map(function (x) { return '<option' + (String(v).toUpperCase() === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select>';
+      return '<input type="text" data-ck="' + r.key + '" value="' + esc(v) + '">';
+    };
+    $('#ad-body').innerHTML = '<div class="card"><h3>Cấu hình</h3><div id="kerr"></div><p class="hint" style="margin-top:0">Sửa xong bấm “Lưu” ở đúng dòng. Có hiệu lực ngay, không cần triển khai lại.</p>' +
+      '<div class="tw"><table class="tbl"><thead><tr><th>Khóa</th><th>Giá trị</th><th>Ý nghĩa</th><th></th></tr></thead><tbody>' +
+      rows.map(function (r) { return '<tr><td class="nowrap"><b>' + esc(r.key) + '</b></td><td style="min-width:200px">' + input(r) + '</td><td class="sm">' + esc(r.mota) + '</td><td><button class="btn sm pri" data-cs="' + r.key + '">Lưu</button></td></tr>'; }).join('') +
+      '</tbody></table></div></div>';
+    $$('[data-cs]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var k = b.getAttribute('data-cs'), v = $('[data-ck="' + k + '"]').value;
+        call('api_adminSaveConfig', S.actAs, k, v).then(function () { toast('Đã lưu ' + k); return adminRefresh(); })
+          .catch(function (e) { $('#kerr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+      });
+    });
+  }).catch(fail);
+}
+
+/* ============================================================================
+   THẺ 4: NHẬP THIẾT BỊ TỪ FILE CSV
+   Cách làm: mở Excel → Lưu thành "CSV UTF-8" → chọn file ở đây → Xem trước → Áp dụng.
+   Hai cách nhập:
+     - CẬP NHẬT (an toàn, mặc định): thêm thiết bị mới, cập nhật thiết bị đã có (so theo phòng + tên thiết bị + cấu hình). KHÔNG xóa gì.
+     - THAY THẾ TOÀN BỘ: thiết bị không có trong file chuyển sang “Ngừng dùng” (kết quả kiểm kê cũ vẫn giữ). Phải gõ XAC NHAN.
+   Mỗi lần áp dụng máy chủ đều TỰ SAO LƯU trước.
+   ============================================================================ */
+
+/** Đọc văn bản CSV thành bảng (xử lý dấu nháy kép, dấu phẩy trong ô, xuống dòng trong ô, dấu BOM ở đầu file) */
+function parseCsv(text) {
+  text = String(text || '').replace(/^﻿/, '');
+  var rows = [], row = [], cur = '', q = false, i, ch;
+  for (i = 0; i < text.length; i++) {
+    ch = text.charAt(i);
+    if (q) {
+      if (ch === '"') { if (text.charAt(i + 1) === '"') { cur += '"'; i++; } else q = false; } else cur += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cur); cur = ''; }
+    else if (ch === '\n') { row.push(cur); rows.push(row); row = []; cur = ''; }
+    else if (ch !== '\r') cur += ch;
+  }
+  if (cur !== '' || row.length) { row.push(cur); rows.push(row); }
+  return rows;
+}
+/** Bảng CSV → danh sách đối tượng thiết bị theo CSV_MAP. Trả về { rows, thieu } (thieu = các cột bắt buộc còn thiếu) */
+function csvToDevices(text) {
+  var t = parseCsv(text);
+  if (!t.length) return { rows: [], thieu: ['Phòng', 'Tên thiết bị'] };
+  var map = t[0].map(function (h) { return CSV_MAP[String(h).trim().toLowerCase()] || ''; });
+  var thieu = [];
+  if (map.indexOf('phong') < 0) thieu.push('Phòng');
+  if (map.indexOf('tenThietBi') < 0) thieu.push('Tên thiết bị');
+  var rows = t.slice(1).filter(function (r) { return r.some(function (c) { return String(c).trim(); }); }).map(function (r) {
+    var o = {}; map.forEach(function (k, i) { if (k) o[k] = r[i] === undefined ? '' : r[i]; }); return o;
+  });
+  return { rows: rows, thieu: thieu, table: t };
+}
+
+/** Tải file CSV mẫu: dòng tiêu đề đúng chuẩn + 2 dòng ví dụ (dùng tên phòng có trong danh mục) */
+function downloadTemplate() {
+  var ph = (S.d.catalog.PhongBan || [])[0] || 'Tên phòng đúng như danh mục';
+  var lt = (S.d.catalog.LoaiThietBi || []);
+  var rows = [
+    ['Phòng', 'Nhóm', 'Người sử dụng', 'Loại thiết bị', 'Tên thiết bị', 'Cấu hình', 'Số lượng', 'Tình trạng', 'Ghi chú'],
+    [ph, 'Thiết bị CNTT', 'Nguyễn Văn A', lt[0] || '', 'Máy tính để bàn Dell OptiPlex', 'Core i5, RAM 16 GB, SSD 512 GB', 1, 'Đang dùng tốt', ''],
+    [ph, 'Thiết bị văn phòng', 'Dùng chung', lt[1] || '', 'Máy in HP LaserJet Pro M404', '', 1, 'Đang dùng', 'Ví dụ: xóa 2 dòng ví dụ này trước khi nhập']
+  ];
+  var q = function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; };
+  var blob = new Blob(['\ufeff' + rows.map(function (r) { return r.map(q).join(','); }).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'mau-nhap-thiet-bi.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+}
+
+function adImport() {
+  $('#ad-body').innerHTML = '<div class="card"><h3>Nhập danh sách thiết bị từ file CSV</h3>' +
+    '<p class="hint" style="margin-top:0">Cột cần có: <b>Phòng</b>, <b>Tên thiết bị</b>; các cột khác (Nhóm, Người sử dụng, Loại thiết bị, Cấu hình, Số lượng, Tình trạng, Ghi chú) có thể có hoặc không. Tên phòng phải đúng với danh mục.</p>' +
+    '<p style="margin:0 0 10px"><button class="btn" id="i-mau">⬇ Tải file mẫu (CSV)</button> <button class="btn" id="i-ai" hidden title="Dùng AI đoán cột nào của file ứng với trường nào">✨ Gợi ý ghép cột bằng AI</button></p>' +
+    '<div id="ierr"></div><div class="fg"><label class="l" for="i-file">Chọn file CSV (UTF-8)</label><input type="file" id="i-file" accept=".csv,text/csv"></div>' +
+    '<div class="fg"><label class="l">Cách nhập</label>' +
+    '<label class="cb"><input type="radio" name="i-mode" value="MERGE"' + (AD.mode === 'MERGE' ? ' checked' : '') + '> Cập nhật theo Phòng + Tên thiết bị + Cấu hình (an toàn, không xóa gì)</label>' +
+    '<label class="cb"><input type="radio" name="i-mode" value="REPLACE"' + (AD.mode === 'REPLACE' ? ' checked' : '') + '> Thay thế toàn bộ (thiết bị không có trong file → “Ngừng dùng”)</label></div>' +
+    '<div id="i-info" class="hint"></div><button class="btn pri" id="i-prev" disabled>Xem trước</button>' +
+    '<div id="i-out" style="margin-top:14px"></div></div>';
+  if (AD.rows) { $('#i-info').textContent = 'Đã đọc ' + AD.rows.length + ' dòng từ file.'; $('#i-prev').disabled = false; if (AD.preview) importPreviewHtml(); }
+  $('#i-mau').addEventListener('click', downloadTemplate);
+  $('#i-ai').addEventListener('click', function () {
+    var t = AD.table; if (!t || t.length < 2) return;
+    call('api_aiMapCot', S.actAs, t[0], t.slice(1, 6)).then(function (keys) {
+      var rows = t.slice(1).filter(function (r) { return r.some(function (c) { return String(c).trim(); }); }).map(function (r) {
+        var o = {}; keys.forEach(function (k, i) { if (k) o[k] = r[i] === undefined ? '' : r[i]; }); return o;
+      });
+      var thieu = []; if (keys.indexOf('phong') < 0) thieu.push('Phòng'); if (keys.indexOf('tenThietBi') < 0) thieu.push('Tên thiết bị');
+      var ghep = t[0].map(function (h, i) { return keys[i] ? '“' + esc(h) + '” → ' + esc(keys[i]) : ''; }).filter(function (x) { return x; }).join('; ');
+      if (thieu.length) { $('#ierr').innerHTML = '<div class="err">AI chưa ghép được cột bắt buộc: ' + esc(thieu.join(', ')) + '. Hãy sửa dòng tiêu đề của file.</div>'; return; }
+      AD.rows = rows; AD.preview = null; $('#i-out').innerHTML = ''; $('#ierr').innerHTML = '<div class="okbox">AI gợi ý ghép cột: ' + ghep + '\nKiểm tra kỹ ở bước Xem trước rồi mới Áp dụng.</div>';
+      $('#i-info').textContent = 'Đã đọc ' + rows.length + ' dòng (ghép cột bằng AI).'; $('#i-prev').disabled = !rows.length;
+    }).catch(fail);
+  });
+  $('#i-file').addEventListener('change', function (e) {
+    var f = e.target.files && e.target.files[0]; if (!f) return;
+    var fr = new FileReader();
+    fr.onload = function () {
+      var r = csvToDevices(String(fr.result));
+      AD.preview = null; $('#i-out').innerHTML = '';
+      AD.table = r.table; if (aiOn() && r.table && r.table.length > 1) { var ab = $('#i-ai'); if (ab) ab.hidden = false; }
+      if (r.thieu.length) { AD.rows = null; $('#i-prev').disabled = true; $('#ierr').innerHTML = '<div class="err">File thiếu cột bắt buộc: ' + esc(r.thieu.join(', ')) + '. Kiểm tra dòng tiêu đề (dòng đầu tiên).</div>'; return; }
+      if (r.rows.length > 5000) { AD.rows = null; $('#ierr').innerHTML = '<div class="err">File có ' + r.rows.length + ' dòng, tối đa 5000. Hãy chia nhỏ file.</div>'; return; }
+      AD.rows = r.rows; $('#ierr').innerHTML = ''; $('#i-info').textContent = 'Đã đọc ' + r.rows.length + ' dòng từ file “' + f.name + '”.'; $('#i-prev').disabled = false;
+    };
+    fr.onerror = function () { $('#ierr').innerHTML = '<div class="err">Không đọc được file.</div>'; };
+    fr.readAsText(f, 'UTF-8');
+  });
+  $$('input[name="i-mode"]').forEach(function (x) { x.addEventListener('change', function () { AD.mode = x.value; AD.preview = null; $('#i-out').innerHTML = ''; }); });
+  $('#i-prev').addEventListener('click', function () {
+    call('api_invPreview', S.actAs, AD.rows, AD.mode).then(function (pv) { AD.preview = pv; $('#ierr').innerHTML = ''; importPreviewHtml(); })
+      .catch(function (e) { $('#ierr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/** Hiện kết quả XEM TRƯỚC (chưa ghi gì) và nút Áp dụng */
+function importPreviewHtml() {
+  var pv = AD.preview, rep = pv.mode === 'REPLACE';
+  $('#i-out').innerHTML = '<div class="kpis">' +
+    '<div class="kpi"><b>' + pv.tong + '</b><span>Dòng hợp lệ trong file</span></div><div class="kpi"><b>' + pv.them + '</b><span>Thêm mới</span></div>' +
+    '<div class="kpi"><b>' + pv.capNhat + '</b><span>Cập nhật</span></div><div class="kpi"><b>' + pv.khongDoi + '</b><span>Không đổi</span></div>' +
+    (rep ? '<div class="kpi" style="border-color:#D93025"><b>' + pv.ngungDung + '</b><span>Chuyển “Ngừng dùng”</span></div>' : '') +
+    '<div class="kpi"><b>' + (pv.soLoi || 0) + '</b><span>Dòng lỗi (bị bỏ qua)</span></div></div>' +
+    ((pv.loi || []).length ? '<div class="err"><b>Dòng lỗi (hiển thị tối đa ' + pv.loi.length + '):</b>\n' + esc(pv.loi.join('\n')) + '</div>' : '') +
+    '<div class="note">Đây mới chỉ là XEM TRƯỚC, chưa có gì bị thay đổi. Khi bấm “Áp dụng”, hệ thống tự sao lưu danh sách hiện tại trước.</div>' +
+    (rep ? '<div class="fg" style="margin-top:10px"><label class="l" for="i-xn">Gõ <b>XAC NHAN</b> để đồng ý thay thế toàn bộ</label><input type="text" id="i-xn" autocomplete="off" placeholder="XAC NHAN" style="max-width:240px"></div>' : '') +
+    '<div style="margin-top:10px"><button class="btn ' + (rep ? 'danger' : 'ok') + '" id="i-apply">Áp dụng</button></div><div id="i-res"></div>';
+  $('#i-apply').addEventListener('click', function () {
+    var xn = rep ? $('#i-xn').value : '';
+    if (rep && xn !== 'XAC NHAN') { $('#ierr').innerHTML = '<div class="err">Chưa gõ đúng chữ XAC NHAN.</div>'; return; }
+    call('api_invApply', S.actAs, AD.rows, pv.mode, pv.token, xn).then(function (r) {
+      $('#ierr').innerHTML = ''; AD.preview = null; AD.rows = null;
+      $('#i-out').innerHTML = '<div class="okbox">Đã nhập xong. Thêm mới: ' + (r.them || 0) + ' · Cập nhật: ' + (r.capNhat || 0) + (rep ? ' · Chuyển “Ngừng dùng”: ' + (r.ngungDung || 0) : '') +
+        '.\nBản sao lưu trước khi nhập: ' + esc(r.sao_luu || '') + '</div>';
+      $('#i-info').textContent = ''; $('#i-prev').disabled = true;
+    }).catch(function (e) { $('#ierr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/* ============================================================================
+   THẺ 5: SAO LƯU / KHÔI PHỤC / DỌN DẸP
+   ============================================================================ */
+function adBackup() {
+  call('api_invBackups', S.actAs).then(function (list) {
+    $('#ad-body').innerHTML = '<div class="card"><div class="head"><h3>Sao lưu danh sách thiết bị (' + list.length + ')</h3><button class="btn pri" id="b-new">Sao lưu ngay</button></div>' +
+      '<p class="hint" style="margin-top:0">Hệ thống tự sao lưu trước mỗi lần nhập file và trước mỗi lần khôi phục. Mỗi bản sao lưu là một sheet có tên bắt đầu bằng “SaoLuuTB_”.</p><div id="berr"></div>' +
+      (list.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Tên bản sao lưu</th><th></th></tr></thead><tbody>' +
+        list.map(function (n, i) { return '<tr><td>' + esc(n) + '</td><td class="r"><button class="btn sm warn" data-rs="' + i + '">Khôi phục</button></td></tr>'; }).join('') + '</tbody></table></div>'
+        : '<div class="empty">Chưa có bản sao lưu nào.</div>') + '</div>' +
+      '<div class="card"><h3>Dọn thiết bị đã xóa quá hạn lưu</h3><p class="hint" style="margin-top:0">Thiết bị “Đã xóa” chỉ bị xóa hẳn khi quá số ngày lưu trữ (cấu hình SO_NGAY_LUU_TRU_XOA). Việc này không thể hoàn tác (trừ khi khôi phục từ bản sao lưu).</p>' +
+      '<button class="btn danger" id="b-purge">Dọn dẹp ngay</button><div id="b-res" style="margin-top:10px"></div></div>';
+    $('#b-new').addEventListener('click', function () {
+      call('api_invBackup', S.actAs).then(function (n) { toast('Đã sao lưu: ' + n); adBackup(); }).catch(fail);
+    });
+    $$('[data-rs]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var name = list[+b.getAttribute('data-rs')];
+        var m = openModal('<div class="md-h"><h2>Khôi phục sao lưu</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b"><p>Khôi phục danh sách thiết bị từ <b>' + esc(name) + '</b>? Danh sách hiện tại sẽ được sao lưu trước rồi bị thay bằng bản này.</p><div id="rerr"></div></div>' +
+          '<div class="md-f"><button class="btn" data-close>Hủy</button><button class="btn warn" id="r-go">Khôi phục</button></div>', 's');
+        $('#r-go', m).addEventListener('click', function () {
+          call('api_invRestore', S.actAs, name).then(function (r) { closeModal(m); toast('Đã khôi phục ' + r.soDong + ' dòng thiết bị.'); adBackup(); })
+            .catch(function (e) { $('#rerr', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+        });
+      });
+    });
+    $('#b-purge').addEventListener('click', function () {
+      call('api_invPurge', S.actAs).then(function (r) {
+        $('#b-res').innerHTML = '<div class="okbox">' + (r.daXoa ? 'Đã xóa hẳn ' + r.daXoa + ' thiết bị (quá ' + r.soNgay + ' ngày lưu).' : 'Không có thiết bị nào quá hạn lưu (' + r.soNgay + ' ngày).') + '</div>';
+      }).catch(fail);
+    });
+  }).catch(fail);
+}
+</script>

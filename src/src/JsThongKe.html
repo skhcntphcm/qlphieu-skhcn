@@ -1,0 +1,234 @@
+<script>
+/* ============================================================================
+   JsThongKe.html  –  MÀN HÌNH THỐNG KÊ (DASHBOARD)
+   ----------------------------------------------------------------------------
+   HIỂN THỊ GÌ?
+   - Hàng "ô số liệu" (tổng phiếu, chờ xử lý, đang thực hiện, hoàn thành, quá hạn…). Bấm vào ô → mở danh sách phiếu đã lọc.
+   - Các BIỂU ĐỒ (theo trạng thái, loại đề nghị, nhóm tài sản, phòng, bộ phận, tháng).
+     Mỗi biểu đồ chọn được kiểu: Tròn / Cột / Thanh ngang / Đường / Bảng. LỰA CHỌN ĐƯỢC LƯU THEO TỪNG NGƯỜI
+     (sheet TuyChon) nên lần sau mở lại vẫn đúng kiểu đã chọn. Bấm vào một phần của biểu đồ → mở danh sách phiếu đã lọc.
+   - Bảng CẢNH BÁO phiếu quá hạn / sắp quá hạn.
+   - Số liệu do máy chủ tính (Stats.gs) và đã lọc theo quyền xem của người đăng nhập.
+
+   MUỐN SỬA GÌ?
+   - Thêm/bớt/đổi biểu đồ: sửa mảng CHARTS bên dưới (mỗi dòng là một biểu đồ).
+   - Đổi màu biểu đồ: sửa PALETTE (danh sách mã màu) và TONE_COLOR (màu theo trạng thái).
+   - Đổi ô số liệu: sửa mảng TILES.
+   ============================================================================ */
+
+/** Bảng màu dùng cho biểu đồ (màu xanh/xanh lá/cam/đỏ lấy theo tài liệu mô tả) */
+var PALETTE = ['#0369D9', '#2AA9E8', '#2E9E34', '#F07800', '#D93025', '#7A5AF8', '#8A94A6', '#B58900'];
+/** Màu theo "tone" của trạng thái (khai báo tone ở Config.gs › STATUS) */
+var TONE_COLOR = { gray: '#8A94A6', amber: '#E3A008', blue: '#0369D9', sky: '#2AA9E8', green: '#2E9E34', orange: '#F07800', red: '#D93025' };
+
+/** Các kiểu biểu đồ cho người dùng chọn */
+var CHART_TYPES = [['donut', 'Tròn'], ['bar', 'Cột'], ['hbar', 'Thanh ngang'], ['line', 'Đường'], ['table', 'Bảng']];
+
+/**
+ * Danh sách biểu đồ: id = tên dùng để lưu lựa chọn; data = tên mảng số liệu trong kết quả máy chủ;
+ * def = kiểu mặc định; filt = hàm cho biết bấm vào một phần thì lọc danh sách theo gì.
+ */
+var CHARTS = [
+  { id: 'trangThai', title: 'Phiếu theo trạng thái', data: 'byTrangThai', def: 'donut', filt: function (it) { return { tt: it.k }; } },
+  { id: 'loai', title: 'Phiếu theo loại đề nghị', data: 'byLoai', def: 'bar', filt: function (it) { return { loai: it.k }; } },
+  { id: 'nhom', title: 'Phiếu theo nhóm tài sản', data: 'byNhom', def: 'donut', filt: function (it) { return { nhom: it.k }; } },
+  { id: 'phong', title: 'Phiếu theo phòng / đơn vị', data: 'byPhong', def: 'hbar', filt: function (it) { return { phong: it.k }; } },
+  { id: 'boPhan', title: 'Phiếu theo bộ phận xử lý', data: 'byBoPhan', def: 'bar', filt: function (it) { return { bp: it.k }; } },
+  { id: 'thang', title: 'Phiếu theo tháng tạo', data: 'byThang', def: 'line', filt: function (it) { return { ym: it.k }; } }
+];
+
+/** Các ô số liệu: k = tên số trong kết quả máy chủ, c = màu viền, f = bộ lọc khi bấm vào (null = không bấm được) */
+var ALL_ST = 'CHO_TP,CHO_VP,CHO_CVP,CHO_LD,DA_DUYET,DANG_THUC_HIEN,CHO_NGHIEM_THU,HOAN_THANH,TRA_LAI,TU_CHOI,HUY';
+var TILES = [
+  { k: 'tong', l: 'Tổng số phiếu', c: '', f: { tt: ALL_ST } },
+  { k: 'choXuLy', l: 'Đang chờ duyệt', c: 'c-org', f: { tt: 'CHO_TP,CHO_VP,CHO_CVP,CHO_LD' } },
+  { k: 'dangThucHien', l: 'Đang thực hiện / nghiệm thu', c: 'c-sky', f: { tt: 'DA_DUYET,DANG_THUC_HIEN,CHO_NGHIEM_THU' } },
+  { k: 'hoanThanh', l: 'Hoàn thành', c: 'c-green', f: { tt: 'HOAN_THANH' } },
+  { k: 'khongDat', l: 'Trả lại / từ chối', c: 'c-gray', f: { tt: 'TRA_LAI,TU_CHOI' } },
+  { k: 'quaHan', l: 'Quá hạn', c: 'c-red', f: { ql: 'quaHan' } },
+  { k: 'sapQuaHan', l: 'Sắp quá hạn', c: 'c-org', f: { ql: 'sap' } },
+  { k: 'giaTri', l: 'Tổng giá trị (đồng)', c: '', f: null, money: true }
+];
+
+/* Bộ lọc của màn hình thống kê (giữ khi chuyển qua lại giữa các màn hình) */
+var ST = { tuNgay: '', denNgay: '', phong: '', boPhan: '', data: null };
+
+function viewStats() {
+  var cat = S.d.catalog;
+  var opt = function (list, sel, all) {
+    return '<option value="">' + all + '</option>' + (list || []).map(function (p) { return '<option' + (sel === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
+  };
+  $('#view').innerHTML =
+    '<div class="head"><h2>Thống kê</h2></div>' +
+    '<div class="card"><div class="filters">' +
+    '<div><label class="l" for="s-tu">Từ ngày (ngày tạo)</label><input type="date" id="s-tu" value="' + esc(ST.tuNgay) + '"></div>' +
+    '<div><label class="l" for="s-den">Đến ngày</label><input type="date" id="s-den" value="' + esc(ST.denNgay) + '"></div>' +
+    '<div><label class="l" for="s-ph">Phòng / đơn vị</label><select id="s-ph">' + opt(cat.PhongBan, ST.phong, 'Tất cả') + '</select></div>' +
+    '<div><label class="l" for="s-bp">Bộ phận xử lý</label><select id="s-bp">' + opt(cat.BoPhan, ST.boPhan, 'Tất cả') + '</select></div>' +
+    '<div style="align-self:flex-end"><button class="btn" id="s-reset">Xóa lọc</button></div></div>' +
+    '<p class="hint" style="margin:0">Số liệu chỉ gồm các phiếu bạn có quyền xem. Bấm vào ô số liệu hoặc biểu đồ để mở danh sách phiếu tương ứng.</p></div>' +
+    aiStatsHtml() +
+    '<div id="s-out"><div class="empty">Đang tải số liệu…</div></div>';
+  aiStatsBind(function () { return { tuNgay: ST.tuNgay, denNgay: ST.denNgay, phong: ST.phong, boPhan: ST.boPhan }; });
+  var reload = function () {
+    ST.tuNgay = $('#s-tu').value; ST.denNgay = $('#s-den').value; ST.phong = $('#s-ph').value; ST.boPhan = $('#s-bp').value;
+    loadStats();
+  };
+  ['#s-tu', '#s-den', '#s-ph', '#s-bp'].forEach(function (id) { $(id).addEventListener('change', reload); });
+  $('#s-reset').addEventListener('click', function () { ST.tuNgay = ST.denNgay = ST.phong = ST.boPhan = ''; viewStats(); });
+  loadStats();
+}
+
+function loadStats() {
+  call('api_stats', S.actAs, { tuNgay: ST.tuNgay, denNgay: ST.denNgay, phong: ST.phong, boPhan: ST.boPhan })
+    .then(function (d) { ST.data = d; if (S.view === 'stats') renderStats(d); })
+    .catch(function (e) { var o = $('#s-out'); if (o) o.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+}
+
+/** Bộ lọc nền (khoảng ngày, phòng, bộ phận) gộp với bộ lọc riêng của phần được bấm */
+function baseFilter(extra) {
+  return Object.assign({ tu: ST.tuNgay, den: ST.denNgay, phong: ST.phong, bp: ST.boPhan }, extra || {});
+}
+
+function renderStats(d) {
+  var t = d.tiles;
+  var html = '<div class="tiles">' + TILES.map(function (x, i) {
+    return '<button class="tile ' + x.c + '" data-tile="' + i + '"' + (x.f ? '' : ' style="cursor:default"') + '><b>' + (x.money ? money(t[x.k]) : (t[x.k] || 0)) + '</b><span>' + esc(x.l) + '</span></button>';
+  }).join('') + '</div><div class="cgrid">' +
+    CHARTS.map(function (c) {
+      var type = getPref('bieuDo.' + c.id, c.def);
+      return '<div class="card chart" data-chart="' + c.id + '"><div class="ch-h"><h3>' + esc(c.title) + '</h3>' +
+        '<select data-ctype="' + c.id + '" aria-label="Kiểu biểu đồ: ' + esc(c.title) + '">' +
+        CHART_TYPES.map(function (k) { return '<option value="' + k[0] + '"' + (type === k[0] ? ' selected' : '') + '>' + k[1] + '</option>'; }).join('') + '</select></div>' +
+        '<div class="ch-b">' + chartBody(c, d[c.data] || [], type) + '</div></div>';
+    }).join('') + '</div>' + warnHtml(d);
+  $('#s-out').innerHTML = html;
+  bindStats(d);
+}
+
+function bindStats(d) {
+  $$('[data-tile]').forEach(function (b) {
+    var x = TILES[+b.getAttribute('data-tile')];
+    if (x.f) b.addEventListener('click', function () { goList(baseFilter(x.f)); });
+  });
+  $$('[data-ctype]').forEach(function (sel) {
+    sel.addEventListener('change', function () {
+      var c = CHARTS.filter(function (z) { return z.id === sel.getAttribute('data-ctype'); })[0];
+      setPref('bieuDo.' + c.id, sel.value);           // lưu lựa chọn theo người dùng
+      var box = $('[data-chart="' + c.id + '"] .ch-b'); box.innerHTML = chartBody(c, d[c.data] || [], sel.value); bindChartClicks(c, d);
+    });
+  });
+  CHARTS.forEach(function (c) { bindChartClicks(c, d); });
+  $$('[data-warn]').forEach(function (tr) { tr.addEventListener('click', function () { openDetail(tr.getAttribute('data-warn')); }); });
+  var all = $('#warn-all'); if (all) all.addEventListener('click', function () { goList(baseFilter({ ql: 'quaHan' })); });
+}
+
+/** Gắn sự kiện bấm cho các phần tử của một biểu đồ → mở danh sách đã lọc */
+function bindChartClicks(c, d) {
+  var data = (d[c.data] || []).filter(function (x) { return x.n > 0; });
+  $$('[data-chart="' + c.id + '"] [data-i]').forEach(function (el) {
+    var it = (d[c.data] || [])[+el.getAttribute('data-i')];
+    if (!it) return;
+    el.addEventListener('click', function () { goList(baseFilter(c.filt(it))); });
+  });
+}
+
+/** Nhãn và màu của từng phần tử số liệu */
+function chartItems(c, data) {
+  return data.map(function (x, i) {
+    var label = x.l || x.k;
+    if (c.id === 'thang' && /^\d{4}-\d{2}$/.test(x.k)) label = x.k.slice(5) + '/' + x.k.slice(2, 4);
+    var col = c.id === 'trangThai' ? (TONE_COLOR[x.tone] || PALETTE[i % PALETTE.length]) : PALETTE[i % PALETTE.length];
+    return { k: x.k, label: label, n: x.n, color: col, i: i };
+  });
+}
+function cut(s, n) { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+
+/** Vẽ thân biểu đồ theo kiểu đã chọn. Mọi biểu đồ là hình SVG vẽ tay, không dùng thư viện ngoài. */
+function chartBody(c, data, type) {
+  var its = chartItems(c, data), tot = its.reduce(function (s, x) { return s + x.n; }, 0);
+  if (!tot) return '<div class="empty">Chưa có số liệu.</div>';
+  if (type === 'table') return chartTable(its, tot);
+  if (type === 'donut') return chartDonut(its, tot);
+  if (type === 'hbar') return chartHbar(its);
+  if (type === 'line') return chartLine(its);
+  return chartBar(its);
+}
+
+/** Chú thích bấm được (dưới biểu đồ tròn / cột) */
+function legend(its, show0) {
+  return '<div class="legend">' + its.filter(function (x) { return show0 || x.n > 0; }).map(function (x) {
+    return '<button data-i="' + x.i + '"><i style="background:' + x.color + '"></i>' + esc(x.label) + ' <b>' + x.n + '</b></button>';
+  }).join('') + '</div>';
+}
+
+function chartDonut(its, tot) {
+  var R = 72, C = 2 * Math.PI * R, cum = 0;
+  var segs = its.filter(function (x) { return x.n > 0; }).map(function (x) {
+    var len = x.n / tot * C, s = '<circle class="clk" data-i="' + x.i + '" cx="110" cy="110" r="' + R + '" fill="none" stroke="' + x.color + '" stroke-width="36" stroke-dasharray="' + len + ' ' + (C - len) + '" stroke-dashoffset="' + (-cum) + '"><title>' + esc(x.label) + ': ' + x.n + '</title></circle>';
+    cum += len; return s;
+  }).join('');
+  return '<svg viewBox="0 0 220 220" style="max-width:260px;margin:0 auto" role="img" aria-label="Biểu đồ tròn"><g transform="rotate(-90 110 110)">' + segs + '</g>' +
+    '<text x="110" y="108" text-anchor="middle" font-size="30" font-weight="700" fill="#1A2333">' + tot + '</text><text x="110" y="130" text-anchor="middle" font-size="14" fill="#566075">phiếu</text></svg>' + legend(its);
+}
+
+function chartBar(its) {
+  var W = 420, H = 230, pl = 34, pb = 14, pt = 22, show = its.slice(0, 12);
+  var max = Math.max.apply(null, show.map(function (x) { return x.n; })) || 1;
+  var bw = (W - pl) / show.length, g = '';
+  [0, .5, 1].forEach(function (f) { var y = pt + (H - pt - pb) * (1 - f); g += '<line x1="' + pl + '" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="#E3E8F0"/><text x="' + (pl - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="12" fill="#566075">' + Math.round(max * f) + '</text>'; });
+  show.forEach(function (x, k) {
+    var h = (H - pt - pb) * x.n / max, xx = pl + k * bw + bw * 0.18, y = H - pb - h;
+    g += '<rect class="clk" data-i="' + x.i + '" x="' + xx + '" y="' + y + '" width="' + (bw * 0.64) + '" height="' + Math.max(h, 1) + '" rx="3" fill="' + x.color + '"><title>' + esc(x.label) + ': ' + x.n + '</title></rect>' +
+      '<text x="' + (xx + bw * 0.32) + '" y="' + (y - 5) + '" text-anchor="middle" font-size="13" font-weight="600" fill="#1A2333">' + x.n + '</text>';
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Biểu đồ cột">' + g + '</svg>' + legend(its);
+}
+
+function chartHbar(its) {
+  var show = its.slice(0, 12), row = 30, W = 420, lw = 170, H = show.length * row + 6;
+  var max = Math.max.apply(null, show.map(function (x) { return x.n; })) || 1, g = '';
+  show.forEach(function (x, k) {
+    var y = 4 + k * row, w = (W - lw - 40) * x.n / max;
+    g += '<g class="clk" data-i="' + x.i + '"><title>' + esc(x.label) + ': ' + x.n + '</title><text x="0" y="' + (y + 18) + '" font-size="13" fill="#1A2333">' + esc(cut(x.label, 24)) + '</text>' +
+      '<rect x="' + lw + '" y="' + (y + 4) + '" width="' + Math.max(w, 2) + '" height="18" rx="3" fill="' + x.color + '"/><text x="' + (lw + w + 6) + '" y="' + (y + 18) + '" font-size="13" font-weight="600" fill="#1A2333">' + x.n + '</text></g>';
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Biểu đồ thanh ngang">' + g + '</svg>';
+}
+
+function chartLine(its) {
+  var W = 420, H = 230, pl = 34, pr = 14, pb = 34, pt = 22;
+  var max = Math.max.apply(null, its.map(function (x) { return x.n; })) || 1, n = its.length;
+  var xs = function (k) { return n === 1 ? (pl + W - pr) / 2 : pl + (W - pl - pr) * k / (n - 1); };
+  var ys = function (v) { return pt + (H - pt - pb) * (1 - v / max); };
+  var g = '';
+  [0, .5, 1].forEach(function (f) { var y = pt + (H - pt - pb) * (1 - f); g += '<line x1="' + pl + '" x2="' + (W - pr) + '" y1="' + y + '" y2="' + y + '" stroke="#E3E8F0"/><text x="' + (pl - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="12" fill="#566075">' + Math.round(max * f) + '</text>'; });
+  g += '<polyline fill="none" stroke="#0369D9" stroke-width="2.5" points="' + its.map(function (x, k) { return xs(k) + ',' + ys(x.n); }).join(' ') + '"/>';
+  var step = Math.ceil(n / 8);
+  its.forEach(function (x, k) {
+    g += '<circle class="clk" data-i="' + x.i + '" cx="' + xs(k) + '" cy="' + ys(x.n) + '" r="5" fill="#0369D9" stroke="#fff" stroke-width="2"><title>' + esc(x.label) + ': ' + x.n + '</title></circle>';
+    if (k % step === 0) g += '<text x="' + xs(k) + '" y="' + (H - 12) + '" text-anchor="middle" font-size="12" fill="#566075">' + esc(x.label) + '</text><text x="' + xs(k) + '" y="' + (ys(x.n) - 9) + '" text-anchor="middle" font-size="12" font-weight="600" fill="#1A2333">' + x.n + '</text>';
+  });
+  return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Biểu đồ đường">' + g + '</svg>';
+}
+
+function chartTable(its, tot) {
+  return '<div class="tw keep"><table class="tbl"><thead><tr><th>Nội dung</th><th class="num">Số phiếu</th><th class="num">Tỷ lệ</th><th></th></tr></thead><tbody>' +
+    its.map(function (x) {
+      var pc = Math.round(x.n / tot * 1000) / 10;
+      return '<tr class="click" data-i="' + x.i + '"><td>' + esc(x.label) + '</td><td class="num"><b>' + x.n + '</b></td><td class="num">' + pc + '%</td><td style="min-width:80px"><div class="bar" style="width:' + pc + '%;background:' + x.color + '"></div></td></tr>';
+    }).join('') + '<tr class="tot"><td>Tổng</td><td class="num">' + tot + '</td><td></td><td></td></tr></tbody></table></div>';
+}
+
+/** Bảng cảnh báo phiếu quá hạn / sắp quá hạn */
+function warnHtml(d) {
+  var w = d.canhBao || [];
+  return '<div class="card" style="margin-top:16px"><h3>Cảnh báo phiếu quá hạn / sắp quá hạn' + (d.soCanhBao ? ' (' + d.soCanhBao + ')' : '') + '</h3>' +
+    (w.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Mã phiếu</th><th>Nội dung</th><th>Phòng</th><th>Hạn xử lý</th><th>Tình trạng hạn</th><th>Trạng thái</th></tr></thead><tbody>' +
+      w.map(function (x) {
+        return '<tr class="click" data-warn="' + esc(x.ma) + '"><td class="nowrap"><b>' + esc(x.ma) + '</b></td><td>' + esc(x.tomTat) + '</td><td>' + esc(x.phong) + '</td><td class="nowrap">' + fDate(x.han) + (x.nguon === 'ngayCan' ? '<div class="mut sm">(tạm theo ngày cần)</div>' : '') + '</td>' +
+          '<td class="nowrap">' + (x.loai === 'quaHan' ? '<span class="badge t-red">Quá hạn ' + x.soNgay + ' ngày</span>' : '<span class="badge t-orange">' + (x.soNgay === 0 ? 'Đến hạn hôm nay' : 'Còn ' + x.soNgay + ' ngày') + '</span>') + '</td><td>' + badge(x.trangThai) + '</td></tr>';
+      }).join('') + '</tbody></table></div>' + (d.soCanhBao > w.length ? '<p class="hint">Đang hiển thị ' + w.length + '/' + d.soCanhBao + ' phiếu nặng nhất. <button class="btn sm" id="warn-all">Xem tất cả phiếu quá hạn</button></p>' : '')
+      : '<div class="empty">Không có phiếu nào quá hạn hoặc sắp quá hạn.</div>') + '</div>';
+}
+</script>

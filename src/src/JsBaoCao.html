@@ -1,0 +1,314 @@
+<script>
+/* ============================================================================
+   JsBaoCao.html  –  BÁO CÁO, IN PHIẾU, TRANG "QUY TRÌNH"
+   ----------------------------------------------------------------------------
+   Gồm 3 phần:
+     PHẦN 1  Báo cáo tổng hợp (lọc, chọn chiều tổng hợp và cột, xem / xuất Google Sheet / tải CSV)
+     PHẦN 2  In phiếu theo mẫu BM-BTSC-SKHCN-01
+     PHẦN 3  Trang "Quy trình" (hướng dẫn cho người dùng)
+   Muốn sửa nội dung trang hướng dẫn: sửa chữ trong hàm viewHelp() ở cuối tệp này.
+   ============================================================================ */
+
+/* ============================================================================
+   === PHẦN 1: BÁO CÁO TỔNG HỢP ===
+   Người dùng chọn bộ lọc, chiều tổng hợp (tối đa 3) và các cột; xem trên màn hình, xuất ra Google Sheet hoặc CSV.
+   Cách tính do máy chủ làm (Reports.gs). Muốn thêm một cột/chiều mới: thêm ở Config.gs (PHIEU_FIELDS) hoặc Reports.gs (DIMS) –
+   màn hình tự hiện, không phải sửa ở đây.
+   ============================================================================ */
+function cbList(name, list, checked) {
+  return list.map(function (x) {
+    var val = typeof x === 'string' ? x : x.k, lab = typeof x === 'string' ? x : x.l;
+    return '<label class="cb"><input type="checkbox" name="' + name + '" value="' + esc(val) + '"' + (checked && checked.indexOf(val) >= 0 ? ' checked' : '') + '> ' + esc(lab) + '</label>';
+  }).join('');
+}
+function checked(name) { return $$('input[name="' + name + '"]:checked').map(function (x) { return x.value; }); }
+
+function viewReport() {
+  var d = S.d, c = d.catalog;
+  var P = S.rep.params || {
+    moc: 'ngayTao', tuNgay: todayStr().slice(0, 4) + '-01-01', denNgay: todayStr(), q: '',
+    groupBy: ['thang'], columns: d.fields.filter(function (f) { return f.rep; }).map(function (f) { return f.key; })
+  };
+  var groups = {};
+  d.fields.forEach(function (f) { (groups[f.group] = groups[f.group] || []).push(f); });
+  var colsHtml = Object.keys(groups).map(function (g) {
+    return '<div class="cols-grp"><b>' + esc(g) + '</b>' + groups[g].map(function (f) {
+      return '<label class="cb"><input type="checkbox" name="col" value="' + f.key + '"' + (P.columns.indexOf(f.key) >= 0 ? ' checked' : '') + '> ' + esc(f.label) + '</label>';
+    }).join('') + '</div>';
+  }).join('');
+  var stList = Object.keys(d.statuses).map(function (k) { return { k: k, l: d.statuses[k].label }; });
+  $('#view').innerHTML =
+    '<div class="head"><h2>Báo cáo tổng hợp</h2></div>' +
+    '<div class="card"><h3>1. Bộ lọc</h3><div class="grid3">' +
+    '<div class="fg"><label class="l" for="r-moc">Tính theo mốc thời gian</label><select id="r-moc">' +
+    Object.keys(d.bases).map(function (k) { return '<option value="' + k + '"' + (P.moc === k ? ' selected' : '') + '>' + esc(d.bases[k]) + '</option>'; }).join('') + '</select></div>' +
+    '<div class="fg"><label class="l" for="r-tu">Từ ngày</label><input type="date" id="r-tu" value="' + esc(P.tuNgay) + '"></div>' +
+    '<div class="fg"><label class="l" for="r-den">Đến ngày</label><input type="date" id="r-den" value="' + esc(P.denNgay) + '"></div></div>' +
+    '<div class="fg"><label class="l" for="r-q">Từ khóa (mã phiếu, thiết bị, người đề nghị, hiện trạng)</label><input type="text" id="r-q" value="' + esc(P.q) + '"></div>' +
+    '<details class="fold"' + (P.phong && P.phong.length ? ' open' : '') + '><summary>Phòng / đơn vị</summary>' + cbList('f-phong', c.PhongBan || [], P.phong) + '</details>' +
+    '<details class="fold"' + (P.loaiThietBi && P.loaiThietBi.length ? ' open' : '') + '><summary>Loại thiết bị</summary>' + cbList('f-ltb', c.LoaiThietBi || [], P.loaiThietBi) + '</details>' +
+    '<details class="fold"' + (P.loaiDeNghi && P.loaiDeNghi.length ? ' open' : '') + '><summary>Loại đề nghị</summary>' + cbList('f-loai', c.LoaiDeNghi || [], P.loaiDeNghi) + '</details>' +
+    '<details class="fold"' + (P.nhomTaiSan && P.nhomTaiSan.length ? ' open' : '') + '><summary>Nhóm tài sản</summary>' + cbList('f-nhom', c.NhomTaiSan || [], P.nhomTaiSan) + '</details>' +
+    '<details class="fold"' + (P.boPhanXuLy && P.boPhanXuLy.length ? ' open' : '') + '><summary>Bộ phận xử lý</summary>' + cbList('f-bp', c.BoPhan || [], P.boPhanXuLy) + '</details>' +
+    '<details class="fold"' + (P.trangThai && P.trangThai.length ? ' open' : '') + '><summary>Trạng thái</summary>' + cbList('f-tt', stList, P.trangThai) + '</details>' +
+    '<p class="hint" style="margin-top:0">Không chọn mục nào = lấy tất cả.</p></div>' +
+    '<div class="card"><h3>2. Tổng hợp theo (chọn tối đa 3 chiều)</h3><div style="margin-bottom:8px">' +
+    '<button class="btn sm" data-preset="thang">Theo tháng</button> <button class="btn sm" data-preset="phong">Theo phòng</button> ' +
+    '<button class="btn sm" data-preset="loaiThietBi">Theo loại thiết bị</button> <button class="btn sm" data-preset="boPhanXuLy">Theo bộ phận xử lý</button> <button class="btn sm" data-preset="thang,phong">Tháng × phòng</button> ' +
+    '<button class="btn sm" data-preset="phong,loaiThietBi">Phòng × loại thiết bị</button></div>' +
+    cbList('dim', d.dims.map(function (x) { return { k: x.key, l: x.label }; }), P.groupBy) + '</div>' +
+    '<div class="card"><h3>3. Cột hiển thị trong bảng chi tiết và khi xuất</h3>' +
+    '<div style="margin-bottom:8px"><button class="btn sm" data-cols="def">Cột mặc định</button> <button class="btn sm" data-cols="all">Chọn tất cả</button> <button class="btn sm" data-cols="none">Bỏ chọn</button></div>' +
+    colsHtml + '</div>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px"><button class="btn pri" id="r-run">Xem báo cáo</button>' +
+    '<button class="btn" id="r-xls">Xuất ra Google Sheet</button><button class="btn" id="r-csv">Tải CSV (mở bằng Excel)</button></div><div id="r-out"></div>';
+  $$('[data-preset]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var set = b.getAttribute('data-preset').split(',');
+      $$('input[name="dim"]').forEach(function (x) { x.checked = set.indexOf(x.value) >= 0; });
+    });
+  });
+  $$('[data-cols]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var m = b.getAttribute('data-cols'), defKeys = d.fields.filter(function (f) { return f.rep; }).map(function (f) { return f.key; });
+      $$('input[name="col"]').forEach(function (x) { x.checked = m === 'all' ? true : m === 'none' ? false : defKeys.indexOf(x.value) >= 0; });
+    });
+  });
+  $('#r-run').addEventListener('click', runReport);
+  $('#r-xls').addEventListener('click', exportSheet);
+  $('#r-csv').addEventListener('click', downloadCsv);
+  if (S.rep.last) renderReport(S.rep.last);
+}
+
+function collectReport() {
+  var dims = checked('dim');
+  if (dims.length > 3) { toast('Chỉ chọn tối đa 3 chiều tổng hợp.', true); return null; }
+  var cols = checked('col');
+  if (!cols.length) { toast('Chọn ít nhất 1 cột hiển thị.', true); return null; }
+  var P = {
+    moc: $('#r-moc').value, tuNgay: $('#r-tu').value, denNgay: $('#r-den').value, q: $('#r-q').value,
+    phong: checked('f-phong'), loaiThietBi: checked('f-ltb'), loaiDeNghi: checked('f-loai'), trangThai: checked('f-tt'),
+    nhomTaiSan: checked('f-nhom'), boPhanXuLy: checked('f-bp'),
+    groupBy: dims.length ? dims : ['thang'], columns: cols
+  };
+  if (P.tuNgay && P.denNgay && P.tuNgay > P.denNgay) { toast('“Từ ngày” phải trước “Đến ngày”.', true); return null; }
+  S.rep.params = P;
+  return P;
+}
+
+function runReport() {
+  var P = collectReport(); if (!P) return;
+  call('api_report', S.actAs, P).then(function (r) { S.rep.last = r; renderReport(r); }).catch(fail);
+}
+
+function dimLabel(dim, v) {
+  if (dim === 'thang' && /^\d{4}-\d{2}$/.test(v)) return 'Tháng ' + v.slice(5) + '/' + v.slice(0, 4);
+  return v;
+}
+
+function cellHtml(v, type) {
+  if (v === '' || v === null || v === undefined) return '';
+  if (type === 'number') return money(v);
+  if (type === 'date') return fDate(v);
+  if (type === 'datetime') return fDT(v);
+  return esc(v);
+}
+
+function renderReport(r) {
+  var k = r.kpi, out = $('#r-out');
+  var max = r.groups.reduce(function (m, g) { return Math.max(m, g.soPhieu); }, 1);
+  var gt = '<div class="tw keep"><table class="tbl"><thead><tr>' +
+    r.dims.map(function (x) { return '<th>' + esc(x.label) + '</th>'; }).join('') +
+    '<th class="num">Số phiếu</th><th></th><th class="num">Số dòng TB</th><th class="num">Tổng SL</th><th class="num">Giá trị dự kiến</th><th class="num">Giá trị thẩm định</th><th class="num">Chi phí thực tế</th><th class="num">Hoàn thành</th><th class="num">Từ chối</th></tr></thead><tbody>' +
+    (r.groups.length ? r.groups.map(function (g) {
+      return '<tr>' + g.keys.map(function (x, i) { return '<td>' + esc(dimLabel(r.dims[i].key, x)) + '</td>'; }).join('') +
+        '<td class="num"><b>' + g.soPhieu + '</b></td><td style="min-width:90px"><div class="bar" style="width:' + Math.round(g.soPhieu / max * 100) + '%"></div></td>' +
+        '<td class="num">' + g.soDong + '</td><td class="num">' + money(g.soLuong) + '</td><td class="num">' + money(g.duKien) + '</td><td class="num">' + money(g.duyet) + '</td><td class="num">' + money(g.thucTe) + '</td>' +
+        '<td class="num">' + g.hoanThanh + '</td><td class="num">' + g.tuChoi + '</td></tr>';
+    }).join('') + '<tr class="tot"><td colspan="' + r.dims.length + '">Tổng cộng</td><td class="num">' + k.soPhieu + '</td><td></td><td class="num">' + k.soDong + '</td><td class="num">' + money(k.soLuong) +
+      '</td><td class="num">' + money(k.duKien) + '</td><td class="num">' + money(k.duyet) + '</td><td class="num">' + money(k.thucTe) + '</td><td class="num">' + k.hoanThanh + '</td><td></td></tr>'
+      : '<tr><td colspan="' + (r.dims.length + 9) + '" class="empty">Không có dữ liệu phù hợp.</td></tr>') +
+    '</tbody></table></div>';
+  var LIM = 500, shown = r.rows.slice(0, LIM);
+  var dt = '<div class="tw keep"><table class="tbl"><thead><tr><th>#</th>' +
+    r.columns.map(function (c) { return '<th class="' + (c.type === 'number' ? 'num' : '') + '">' + esc(c.label) + '</th>'; }).join('') + '</tr></thead><tbody>' +
+    shown.map(function (row, i) {
+      return '<tr><td class="mut">' + (i + 1) + '</td>' + row.map(function (v, j) {
+        var t = r.columns[j].type;
+        return '<td class="' + (t === 'number' ? 'num' : '') + '"' + (t === 'longtext' ? ' style="min-width:240px;white-space:pre-line"' : '') + '>' + cellHtml(v, t) + '</td>';
+      }).join('') + '</tr>';
+    }).join('') + '</tbody></table></div>' +
+    (r.rows.length > LIM ? '<p class="hint">Màn hình hiển thị ' + LIM + '/' + r.rows.length + ' dòng đầu. Dùng “Xuất ra Google Sheet” hoặc “Tải CSV” để lấy đầy đủ.</p>' : '') +
+    (r.truncated ? '<p class="hint">Kết quả bị giới hạn 5.000 dòng; hãy thu hẹp bộ lọc.</p>' : '');
+  out.innerHTML =
+    '<div class="kpis"><div class="kpi"><b>' + k.soPhieu + '</b><span>Số phiếu</span></div><div class="kpi"><b>' + k.choXuLy + '</b><span>Đang chờ duyệt</span></div>' +
+    '<div class="kpi"><b>' + k.hoanThanh + '</b><span>Đã hoàn thành</span></div><div class="kpi"><b>' + money(k.duKien) + '</b><span>Giá trị dự kiến (đ)</span></div>' +
+    '<div class="kpi"><b>' + money(k.duyet) + '</b><span>Giá trị thẩm định (đ)</span></div><div class="kpi"><b>' + money(k.thucTe) + '</b><span>Chi phí thực tế (đ)</span></div></div>' +
+    '<div class="card"><h3>Tổng hợp theo ' + esc(r.dims.map(function (x) { return x.label.toLowerCase(); }).join(' › ')) + '</h3>' + gt + '</div>' +
+    '<div class="card"><h3>Chi tiết (' + r.rows.length + ' dòng thiết bị)</h3><p class="hint" style="margin-top:0">Mỗi dòng là một thiết bị; phiếu nhiều thiết bị hiện nhiều dòng, “Số phiếu” luôn đếm không trùng.</p>' + dt + '</div>';
+  out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function exportSheet() {
+  var P = collectReport(); if (!P) return;
+  call('api_export', S.actAs, P).then(function (r) {
+    openModal('<div class="md-h"><h2>Đã xuất báo cáo</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+      '<p>' + esc(r.name) + '</p><p><a class="btn pri" style="text-decoration:none;display:inline-block" href="' + esc(r.url) + '" target="_blank" rel="noopener">Mở Google Sheet</a></p>' +
+      '<p class="hint">Tệp được chia sẻ ở chế độ xem cho tài khoản của bạn, gồm 3 sheet: Tổng hợp, Chi tiết, Bộ lọc.</p></div>' +
+      '<div class="md-f"><button class="btn" data-close>Đóng</button></div>', true);
+  }).catch(fail);
+}
+
+function downloadCsv() {
+  var P = collectReport(); if (!P) return;
+  call('api_report', S.actAs, P).then(function (r) {
+    S.rep.last = r; renderReport(r);
+    function q(v) {
+      var s = v === null || v === undefined ? '' : String(v);
+      if (typeof v === 'string' && /^[=+\-@]/.test(s)) s = "'" + s;
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    var lines = [r.columns.map(function (c) { return q(c.label); }).join(',')];
+    r.rows.forEach(function (row) { lines.push(row.map(q).join(',')); });
+    var blob = new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'bao-cao-de-nghi-thiet-bi-' + todayStr() + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+  }).catch(fail);
+}
+
+
+/* ============================================================================
+   === PHẦN 2: IN PHIẾU (mẫu BM-BTSC-SKHCN-01) ===
+   Tiêu đề và mã biểu mẫu lấy từ sheet CauHinh (TIEU_DE_*, MA_BM_*) nên khi có mẫu mới chỉ cần sửa sheet.
+   Muốn đổi BỐ CỤC phiếu in: sửa hàm printHtml() (mỗi <p> / <table> là một đoạn của phiếu).
+   Bản PDF xuất từ Google Docs do máy chủ dựng (Pdf.gs) – nếu đổi bố cục ở đây cũng nên đổi ở đó.
+   ============================================================================ */
+function vnWords(n) {
+  n = Math.round(Number(n) || 0);
+  if (n <= 0) return 'Không đồng';
+  var d = ['không', 'một', 'hai', 'ba', 'bốn', 'năm', 'sáu', 'bảy', 'tám', 'chín'];
+  function three(x, full) {
+    var tr = Math.floor(x / 100), ch = Math.floor(x % 100 / 10), dv = x % 10, s = [];
+    if (tr > 0 || full) s.push(d[tr], 'trăm');
+    if (ch > 1) {
+      s.push(d[ch], 'mươi');
+      s.push(dv === 1 ? 'mốt' : dv === 4 ? 'tư' : dv === 5 ? 'lăm' : dv > 0 ? d[dv] : '');
+    } else if (ch === 1) {
+      s.push('mười');
+      s.push(dv === 5 ? 'lăm' : dv > 0 ? d[dv] : '');
+    } else if (dv > 0) {
+      if (tr > 0 || full) s.push('lẻ');
+      s.push(d[dv]);
+    }
+    return s.filter(function (z) { return z; }).join(' ');
+  }
+  var units = ['', 'nghìn', 'triệu', 'tỷ', 'nghìn tỷ', 'triệu tỷ'], groups = [];
+  while (n > 0) { groups.push(n % 1000); n = Math.floor(n / 1000); }
+  var out = [];
+  for (var i = groups.length - 1; i >= 0; i--) {
+    if (groups[i] === 0) continue;
+    var full = i < groups.length - 1;
+    out.push(three(groups[i], full) + (units[i] ? ' ' + units[i] : ''));
+  }
+  var s = out.join(' ');
+  return s.charAt(0).toUpperCase() + s.slice(1) + ' đồng chẵn';
+}
+window.QLP = { vnWords: vnWords };
+
+function dmy(s) { var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? { d: m[3], m: m[2], y: m[1] } : null; }
+function dayLine(s) {
+  var t = dmy(s);
+  return t ? 'ngày ' + t.d + ' tháng ' + t.m + ' năm ' + t.y : 'ngày ….. tháng ….. năm 20…';
+}
+
+function sigBlock(title, name, chucVu, when) {
+  return '<td class="sg"><b>' + esc(title) + '</b>' +
+    (when ? '<div class="sgs">(Đã duyệt trên hệ thống ' + esc(fDT(when)) + ')</div>' : '<div class="sgs">&nbsp;</div>') +
+    '<div class="sgh"></div><b>' + esc(name || '') + '</b>' + (chucVu ? '<div class="sgs">' + esc(chucVu) + '</div>' : '') + '</td>';
+}
+
+function printHtml(r) {
+  var p = r.p, sg = r.signers || {}, c = S.d.config, items = r.items || [];
+  var tpl = (c.mauIn && c.mauIn[p.loaiDeNghi]) || {};
+  var verb = { 'Sửa chữa': 'sửa chữa', 'Thay thế': 'thay thế', 'Trang bị mới': 'trang bị mới', 'Cấp phát': 'cấp phát' }[p.loaiDeNghi] || String(p.loaiDeNghi || '').toLowerCase();
+  var VERB = verb.toUpperCase();
+  var title1 = tpl.tieuDe || ('Giấy yêu cầu ' + verb + ' thiết bị');
+  var amount = p.tongDuyet !== '' && p.tongDuyet !== null && p.tongDuyet !== undefined ? p.tongDuyet : p.tongDuKien;
+  var hasAmt = amount !== '' && amount !== null && amount !== undefined;
+  var files = (p.tepDinhKem || []).map(function (f) { return f.name; }).join('; ');
+  var vpDate = p.vpThoiGian ? dayLine(p.vpThoiGian) : 'ngày ….. tháng ….. năm 20…';
+  vpDate = vpDate.charAt(0).toUpperCase() + vpDate.slice(1);
+  var tt = items.map(function (i) {
+    return esc(i.tenThietBi) + (i.soLuong !== '' ? ' (SL: ' + esc(i.soLuong) + ' ' + esc(i.donViTinh) + ')' : '') + (i.viTri ? ', tại ' + esc(i.viTri) : '');
+  }).join('; ');
+  var hienTrang = items.map(function (i, k) {
+    return (items.length > 1 ? (k + 1) + '. ' + esc(i.tenThietBi) + ': ' : '') + esc(i.hienTrang);
+  }).join('<br>');
+  return '<div class="pf">' +
+    '<table class="pfh"><tr><td style="width:40%"><b>SỞ KHOA HỌC VÀ CÔNG NGHỆ</b></td>' +
+    '<td style="text-align:center"><b>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</b><br><b>Độc lập – Tự do – Hạnh phúc</b><br><i>' + esc(c.thanhPho) + ', ' + dayLine(p.ngayTao) + '</i></td></tr></table>' +
+    '<h1>' + esc(title1.toUpperCase()) + '</h1>' +
+    '<p>Tên phòng ban: <b>' + esc(p.phong) + '</b></p>' +
+    '<p>Yêu cầu Văn phòng Sở kiểm tra, ' + esc(verb) + ' cho phòng: <b>' + tt + '</b></p>' +
+    '<p>Tình trạng, lý do hư hỏng: ' + hienTrang + '</p>' +
+    '<table class="sgt"><tr>' + sigBlock('LÃNH ĐẠO PHÒNG', sg.tp && sg.tp.ten, sg.tp && sg.tp.chucVu, p.tpThoiGian) +
+    sigBlock('NGƯỜI ĐỀ NGHỊ', p.nguoiTaoTen, p.chucVu, p.ngayTao) + '</tr></table>' +
+    '<div class="cut"></div>' +
+    '<h1>ĐỀ NGHỊ ' + esc(VERB) + '</h1>' +
+    '<p>Văn phòng đã kiểm tra, nhận thấy cần phải: ' + esc(verb) + ' thiết bị. Kính đề nghị Ban Giám đốc duyệt cho phép ' + esc(verb) + ' các thiết bị sau:</p>' +
+    '<table class="pfi"><thead><tr><th style="width:36px">STT</th><th>Tên thiết bị</th><th>Cấu hình</th><th style="width:60px">ĐVT</th><th style="width:44px">SL</th><th>Phương án / đơn vị thực hiện</th><th style="width:96px">Thành tiền (đ)</th></tr></thead><tbody>' +
+    items.map(function (i, k) {
+      var gt = i.giaTriDuyet !== '' ? i.giaTriDuyet : i.giaTriDuKien;
+      return '<tr><td style="text-align:center">' + (k + 1) + '</td><td>' + esc(i.tenThietBi) + '</td><td>' + esc(i.cauHinh) + '</td><td style="text-align:center">' + esc(i.donViTinh) +
+        '</td><td style="text-align:center">' + esc(i.soLuong) + '</td><td>' + esc([i.phuongAn, i.nhaCungCap].filter(function (z) { return z; }).join(' – ')) + '</td><td style="text-align:right">' + esc(money(gt)) + '</td></tr>';
+    }).join('') + '</tbody></table>' +
+    (p.vpYKien ? '<p>Ý kiến Văn phòng: ' + esc(p.vpYKien) + '</p>' : '') +
+    '<p>Với số tiền: <b>' + (hasAmt ? esc(money(amount)) + ' đồng' : '………………') + '</b></p>' +
+    '<p>Bằng chữ: <i>' + (hasAmt ? esc(vnWords(amount)) + '.' : '…………………………………') + '</i></p>' +
+    '<p>Kèm báo giá: ' + esc(files) + '</p>' +
+    '<p style="text-align:right"><i>' + esc(vpDate) + '</i></p>' +
+    '<table class="sgt"><tr>' + sigBlock('THỦ TRƯỞNG DUYỆT', sg.ld && sg.ld.ten, sg.ld && sg.ld.chucVu, p.ldThoiGian) +
+    sigBlock('CHÁNH VĂN PHÒNG', sg.cvp && sg.cvp.ten, sg.cvp && sg.cvp.chucVu, p.cvpThoiGian) +
+    sigBlock('NGƯỜI KT/ ĐỀ NGHỊ', sg.vp && sg.vp.ten, sg.vp && sg.vp.chucVu, p.vpThoiGian) + '</tr></table>' +
+    '<div class="pfc">' + esc(tpl.ma || '') + ' · Phiếu ' + esc(p.ma) + '</div></div>';
+}
+
+function openPrint(r) {
+  var m = openModal('<div class="md-h"><h2>Xem trước phiếu in · ' + esc(r.p.ma) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div>' +
+    '<div class="md-b" style="background:#e9ecf2"><div class="paper">' + printHtml(r) + '</div></div>' +
+    '<div class="md-f"><button class="btn" data-close>Đóng</button><button class="btn pri" id="pr-go">In / Lưu PDF</button></div>');
+  $('#pr-go', m).addEventListener('click', function () {
+    $('#print-root').innerHTML = printHtml(r);
+    window.print();
+  });
+}
+
+/* ============================================================================
+   === PHẦN 3: TRANG "QUY TRÌNH" (hướng dẫn người dùng) ===
+   Chỉ là chữ: sửa trực tiếp nội dung giữa các dấu nháy. Đoạn nào có <b>…</b> sẽ in đậm.
+   ============================================================================ */
+function viewHelp() {
+  var c = S.d.config;
+  var ld = c.buocLanhDao === 'LUON' ? 'Phiếu <b>luôn</b> được trình lãnh đạo Sở.' :
+    c.buocLanhDao === 'KHONG' ? 'Chánh Văn phòng duyệt là chuyển thẳng sang bộ phận xử lý (không có bước lãnh đạo Sở).' :
+    'Chánh Văn phòng <b>tự quyết định</b> có trình lãnh đạo Sở hay không; phiếu từ <b>' + money(c.nguongLanhDao) + ' đồng</b> trở lên sẽ có cảnh báo “nên trình lãnh đạo Sở”.';
+  $('#view').innerHTML = '<div class="head"><h2>Quy trình xử lý đề nghị</h2></div><div class="card help">' +
+    '<ol><li><b>Người đề nghị</b> lập phiếu: chọn <b>nhóm tài sản</b>, <b>loại đề nghị</b> (Sửa chữa / Thay thế / Trang bị mới; nhóm Văn phòng phẩm có thêm Cấp phát), thêm một hoặc nhiều thiết bị (có thể chọn từ danh sách thiết bị đang sử dụng của phòng), đính kèm báo giá. Có thể <b>Lưu nháp</b> để soạn dở, chưa gửi.</li>' +
+    '<li><b>Lãnh đạo phòng</b> (Trưởng phòng hoặc Phó trưởng phòng) duyệt, trả lại hoặc từ chối. Lãnh đạo phòng tự lập phiếu thì bỏ qua bước này khi phòng không có lãnh đạo khác.</li>' +
+    '<li><b>Chánh Văn phòng hoặc Phó Chánh Văn phòng</b> (một người duyệt là đủ) duyệt phiếu và <b>chọn Bộ phận xử lý</b> (CNTT, Hành chính quản trị hoặc bộ phận khác; hệ thống gợi ý theo nhóm tài sản) cùng <b>người thực hiện</b> trong bộ phận đó (vd Hành chính quản trị: Bùi Thu Hiền hoặc Huỳnh Chí Cường). Người lập phiếu không chọn bộ phận. ' + ld + '</li>' +
+    '<li><b>Giám đốc / Phó Giám đốc Sở</b> duyệt (nếu Chánh Văn phòng trình); một trong hai người duyệt là đủ.</li>' +
+    '<li><b>Bộ phận xử lý</b> xác nhận nội dung đề nghị đúng, chọn phương án xử lý, thẩm định giá trị (có thể đổi người thực hiện); xác nhận xong phiếu chuyển sang bước Thực hiện. Nếu thấy phiếu không thuộc bộ phận mình thì <b>chuyển bộ phận khác</b> (bắt buộc ghi lý do, được lưu vào nhật ký). Văn phòng Sở xem được và xử lý được phiếu của mọi bộ phận.</li>' +
+    '<li><b>Người thực hiện</b> bấm “Bắt đầu thực hiện”, xong thì “Báo hoàn tất” kèm <b>kết quả</b> và chi phí thực tế từng thiết bị.</li>' +
+    '<li><b>Người đề nghị nghiệm thu</b>: “Nghiệm thu đạt” → phiếu hoàn thành; “Nghiệm thu chưa đạt” (bắt buộc ghi lý do) → phiếu quay lại bước thực hiện.</li></ol>' +
+    '<h3 style="margin-top:14px">Lưu ý</h3><ul><li>Phiếu bị <b>trả lại</b>: người đề nghị chỉnh sửa rồi gửi lại, quy trình duyệt bắt đầu lại từ đầu.</li>' +
+    '<li>Người đề nghị có thể <b>hủy</b> phiếu khi chưa được duyệt xong; phiếu nháp xóa được.</li>' +
+    '<li>Không được tự duyệt phiếu do chính mình lập.</li>' +
+    '<li>Phiếu có “Ngày cần hoàn thành”: nếu quá hạn hoặc sắp quá hạn, hệ thống cảnh báo ở màn hình <b>Thống kê</b>.</li>' +
+    '<li><b>Xuất PDF</b> hoặc <b>In phiếu</b> ngay tại màn hình chi tiết phiếu. Tiêu đề phiếu in theo loại đề nghị, chỉnh trong sheet <b>CauHinh</b> (TIEU_DE_*, MA_BM_*) khi có mẫu mới.</li>' +
+    '<li>Mọi thao tác đều được ghi nhật ký (người làm, thời gian, ý kiến) và hiện ở cột “Dòng thời gian xử lý”.</li>' +
+    '<li>Phạm vi xem: người đề nghị chỉ thấy phiếu của mình; lãnh đạo phòng thấy phiếu của phòng mình; bộ phận xử lý thấy phiếu được giao cho bộ phận mình; Văn phòng và lãnh đạo Sở thấy theo “Phạm vi xem” được khai báo (mặc định tất cả).</li></ul></div>';
+}
+</script>

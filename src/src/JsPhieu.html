@@ -1,0 +1,744 @@
+<script>
+/* ============================================================================
+   JsPhieu.html  –  PHIẾU ĐỀ NGHỊ: DANH SÁCH, CHI TIẾT, THAO TÁC, LẬP PHIẾU
+   ----------------------------------------------------------------------------
+   Gồm 4 phần, tìm theo dòng tiêu đề "=== PHẦN … ===":
+     PHẦN 1  Danh sách phiếu (dạng BẢNG và dạng KANBAN), bộ lọc, nhóm lọc nhanh
+     PHẦN 2  Chi tiết phiếu: thanh các bước, nội dung, dòng thời gian bên phải, nút thao tác
+     PHẦN 3  Hộp thoại thao tác (duyệt, trả lại, chuyển bộ phận, phân công, nghiệm thu…)
+     PHẦN 4  Form lập / sửa phiếu (lưu nháp, gửi), chọn thiết bị đang dùng, đính kèm tệp
+
+   MUỐN SỬA GÌ?
+   - Đổi tên nhóm lọc nhanh (Tất cả, Chờ tôi xử lý…): sửa mảng CHIPS.
+   - Đổi các cột của bảng danh sách: sửa hàm tableHtml().
+   - Đổi các cột của "Dạng ô" (Kanban): sửa mảng KANBAN_COLS.
+   - Đổi tên nút ở chi tiết phiếu: sửa bảng BTN trong showDetail().
+   - Thêm ô nhập vào form lập phiếu: sửa viewCreate() (phần tiêu đề chung) hoặc itemCard() (mỗi thiết bị),
+     nhớ thêm cột tương ứng ở Config.gs rồi mới lưu được.
+   Quyền "ai được bấm nút nào" KHÔNG nằm ở đây mà ở Workflow.gs (hàm actions_). Màn hình chỉ hiện nút máy chủ cho phép.
+   ============================================================================ */
+
+/* ============================================================================
+   === PHẦN 1: DANH SÁCH PHIẾU ===
+   ============================================================================ */
+
+/** Các nhóm lọc nhanh: k = mã, l = chữ hiển thị, st = các trạng thái thuộc nhóm */
+var CHIPS = [
+  { k: 'ALL', l: 'Tất cả' },
+  { k: 'ACT', l: 'Chờ tôi xử lý' },
+  { k: 'OWN', l: 'Phiếu của tôi' },
+  { k: 'NHAP', l: 'Nháp', st: ['NHAP'] },
+  { k: 'CHO', l: 'Đang chờ duyệt', st: ['CHO_TP', 'CHO_CVP', 'CHO_LD', 'CHO_VP'] },
+  { k: 'TH', l: 'Đang thực hiện / nghiệm thu', st: ['DA_DUYET', 'DANG_THUC_HIEN', 'CHO_NGHIEM_THU'] },
+  { k: 'HT', l: 'Hoàn thành', st: ['HOAN_THANH'] },
+  { k: 'KH', l: 'Trả lại / từ chối / hủy', st: ['TRA_LAI', 'TU_CHOI', 'HUY'] }
+];
+
+/** Các cột của màn hình Kanban: mỗi cột gom một hoặc nhiều trạng thái */
+var KANBAN_COLS = [
+  { l: 'Chờ lãnh đạo phòng', st: ['CHO_TP'] },
+  { l: 'Chờ Chánh Văn phòng', st: ['CHO_CVP'] },
+  { l: 'Chờ lãnh đạo Sở', st: ['CHO_LD'] },
+  { l: 'Chờ bộ phận xử lý', st: ['CHO_VP'] },
+  { l: 'Đã duyệt / đang thực hiện', st: ['DA_DUYET', 'DANG_THUC_HIEN'] },
+  { l: 'Chờ nghiệm thu', st: ['CHO_NGHIEM_THU'] },
+  { l: 'Hoàn thành', st: ['HOAN_THANH'] },
+  { l: 'Nháp / trả lại / từ chối / hủy', st: ['NHAP', 'TRA_LAI', 'TU_CHOI', 'HUY'] }
+];
+
+var CLOSED = ['HOAN_THANH', 'TU_CHOI', 'HUY'];   // phiếu đã kết thúc (không tính quá hạn)
+
+/** Số ngày còn lại tới hạn (âm = đã quá hạn). Trả về null nếu không có ngày.
+ *  Hạn dùng để tính quá hạn là x.han do máy chủ tính (Hạn xử lý của Chánh VP; chưa có thì tạm theo Ngày cần hoàn thành, xem dueOf_ trong Stats.gs). */
+function daysLeft(ngayCan) {
+  var m = String(ngayCan || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  var d = new Date(+m[1], +m[2] - 1, +m[3]), t = new Date();
+  t = new Date(t.getFullYear(), t.getMonth(), t.getDate());
+  return Math.round((d - t) / 86400000);
+}
+function isLate(x) { var n = daysLeft(x.han); return CLOSED.indexOf(x.trangThai) < 0 && x.trangThai !== 'NHAP' && n !== null && n < 0; }
+
+function chipMatch(c, x) {
+  if (c.k === 'ALL') return true;
+  if (c.k === 'ACT') return x.canAct;
+  if (c.k === 'OWN') return x.own;
+  return c.st.indexOf(x.trangThai) >= 0;
+}
+
+/** Phiếu x có thỏa TOÀN BỘ bộ lọc hiện tại không? */
+function rowMatch(x) {
+  var f = S.filter, c = CHIPS.filter(function (z) { return z.k === f.chip; })[0] || CHIPS[0];
+  if (!chipMatch(c, x)) return false;
+  if (f.phong && x.phong !== f.phong) return false;
+  if (f.tt && f.tt.split(',').indexOf(x.trangThai) < 0) return false;
+  if (f.loai && x.loaiDeNghi !== f.loai) return false;
+  if (f.nhom && x.nhomTaiSan !== f.nhom) return false;
+  if (f.bp && x.boPhanXuLy !== f.bp) return false;
+  if (f.ym && String(x.ngayTao).slice(0, 7) !== f.ym) return false;
+  var d = String(x.ngayTao).slice(0, 10);
+  if (f.tu && d < f.tu) return false;
+  if (f.den && d > f.den) return false;
+  if (f.ql) {
+    var n = daysLeft(x.han);
+    if (CLOSED.indexOf(x.trangThai) >= 0 || x.trangThai === 'NHAP' || n === null) return false;
+    if (f.ql === 'quaHan' && !(n < 0)) return false;
+    if (f.ql === 'sap' && !(n >= 0 && n <= (S.d.config.sapQuaHan || 3))) return false;
+  }
+  var q = f.q.trim().toLowerCase();
+  if (q && (x.ma + ' ' + x.tomTat + ' ' + x.nguoiTaoTen).toLowerCase().indexOf(q) < 0) return false;
+  return true;
+}
+
+/** Mô tả các bộ lọc "đặc biệt" đang bật (đến từ Thống kê) để người dùng biết và bỏ được */
+function activeFilterText() {
+  var f = S.filter, t = [];
+  if (f.tt) t.push('Trạng thái: ' + f.tt.split(',').map(stLabel).join(' / '));
+  if (f.loai) t.push('Loại đề nghị: ' + f.loai);
+  if (f.nhom) t.push('Nhóm tài sản: ' + f.nhom);
+  if (f.bp) t.push('Bộ phận xử lý: ' + f.bp);
+  if (f.ym) t.push('Tháng ' + f.ym.slice(5) + '/' + f.ym.slice(0, 4));
+  if (f.tu || f.den) t.push('Ngày tạo ' + (f.tu ? 'từ ' + fDate(f.tu) : '') + ' ' + (f.den ? 'đến ' + fDate(f.den) : ''));
+  if (f.ql) t.push(f.ql === 'quaHan' ? 'Đã quá hạn' : 'Sắp quá hạn');
+  return t;
+}
+
+function viewList() {
+  var f = S.filter, cat = S.d.catalog;
+  var chips = CHIPS.map(function (c) {
+    var n = S.list.filter(function (x) { return chipMatch(c, x); }).length;
+    return '<button class="chip" data-chip="' + c.k + '" aria-pressed="' + (f.chip === c.k) + '">' + c.l + '<span class="c">' + n + '</span></button>';
+  }).join('');
+  var kieu = getPref('danhSach.kieu', 'bang');
+  var opt = function (list, sel, all) {
+    return '<option value="">' + all + '</option>' + (list || []).map(function (p) { return '<option' + (sel === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('');
+  };
+  var af = activeFilterText();
+  $('#view').innerHTML =
+    '<div class="head"><h2>Danh sách phiếu đề nghị</h2><div class="up">' +
+    '<select id="kieu-sel" class="kieu" aria-label="Kiểu hiển thị danh sách"><option value="bang"' + (kieu === 'bang' ? ' selected' : '') + '>Dạng bảng</option><option value="kanban"' + (kieu === 'kanban' ? ' selected' : '') + '>Dạng ô</option></select>' +
+    '<button class="btn pri" id="newbtn">+ Lập phiếu mới</button></div></div>' +
+    '<div class="card"><div class="chips">' + chips + '</div>' +
+    '<div class="filters' + (S.fopen || af.length ? ' open' : '') + '" id="filters"><input type="search" id="q" placeholder="Tìm theo mã phiếu, tên thiết bị, người đề nghị…" value="' + esc(f.q) + '" aria-label="Tìm kiếm">' +
+    // Trên điện thoại các ô lọc được thu gọn sau nút "Bộ lọc"; trên máy tính hiện sẵn
+    '<button class="btn only-m" id="ftoggle" type="button" aria-expanded="false">Bộ lọc' + (af.length ? ' (' + af.length + ')' : '') + '</button>' +
+    '<div class="fsel"><select id="fph" aria-label="Lọc theo phòng">' + opt(cat.PhongBan, f.phong, 'Tất cả phòng / đơn vị') + '</select>' +
+    '<select id="floai" aria-label="Lọc theo loại đề nghị">' + opt(cat.LoaiDeNghi, f.loai, 'Tất cả loại đề nghị') + '</select>' +
+    '<select id="fbp" aria-label="Lọc theo bộ phận xử lý">' + opt(cat.BoPhan, f.bp, 'Tất cả bộ phận xử lý') + '</select>' +
+    '<select id="ftt" aria-label="Lọc theo trạng thái"><option value="">Tất cả trạng thái</option>' +
+    Object.keys(S.d.statuses).map(function (k) { return '<option value="' + k + '"' + (f.tt === k ? ' selected' : '') + '>' + esc(S.d.statuses[k].label) + '</option>'; }).join('') + '</select></div></div>' +
+    (af.length ? '<div class="afilt"><span>Đang lọc: <b>' + esc(af.join(' · ')) + '</b></span><button class="btn sm" id="clrf">Bỏ lọc</button></div>' : '') +
+    '<div id="ltable"></div></div>';
+  $('#newbtn').addEventListener('click', function () { go('create'); });
+  $('#ftoggle').addEventListener('click', function () { var o = $('#filters').classList.toggle('open'); S.fopen = o; this.setAttribute('aria-expanded', String(o)); });
+  $$('.chip').forEach(function (b) { b.addEventListener('click', function () { S.filter.chip = b.getAttribute('data-chip'); viewList(); }); });
+  // 'bang' = Dạng bảng, 'kanban' = Dạng ô (các cột theo bước xử lý); lựa chọn được lưu theo từng người
+  $('#kieu-sel').addEventListener('change', function (e) { setPref('danhSach.kieu', e.target.value); viewList(); });
+  $('#q').addEventListener('input', function (e) { S.filter.q = e.target.value; var qs = $('#qs'); if (qs) qs.value = S.filter.q; listTable(); });
+  $('#fph').addEventListener('change', function (e) { S.filter.phong = e.target.value; listTable(); });
+  $('#floai').addEventListener('change', function (e) { S.filter.loai = e.target.value; viewList(); });
+  $('#fbp').addEventListener('change', function (e) { S.filter.bp = e.target.value; viewList(); });
+  $('#ftt').addEventListener('change', function (e) { S.filter.tt = e.target.value; viewList(); });
+  var cl = $('#clrf'); if (cl) cl.addEventListener('click', function () { S.filter = Object.assign(newFilter(), { chip: S.filter.chip }); viewList(); });
+  listTable();
+}
+
+/** Vẽ phần danh sách (bảng hoặc kanban) theo bộ lọc hiện tại */
+function listTable() {
+  var rows = S.list.filter(rowMatch);
+  var kieu = getPref('danhSach.kieu', 'bang');
+  if (!rows.length) {
+    $('#ltable').innerHTML = '<div class="empty">' + (S.list.length ? 'Không có phiếu phù hợp bộ lọc.' : 'Chưa có phiếu nào. Bấm “Lập phiếu mới” để bắt đầu.') + '</div>';
+    return;
+  }
+  $('#ltable').innerHTML = (kieu === 'kanban' ? kanbanHtml(rows) : tableHtml(rows)) +
+    '<p class="hint">' + rows.length + ' phiếu. Cột “Tổng giá trị” là giá trị thẩm định nếu đã thẩm định, ngược lại là giá trị dự kiến.</p>';
+  $$('#ltable [data-ma]').forEach(function (el) {
+    el.addEventListener('click', function () { openDetail(el.getAttribute('data-ma')); });
+    el.addEventListener('keydown', function (e) { if (e.key === 'Enter') openDetail(el.getAttribute('data-ma')); });
+  });
+}
+
+/** Dạng BẢNG. Muốn đổi cột: sửa tiêu đề trong <th> và ô tương ứng trong <td> (cùng thứ tự). */
+function tableHtml(rows) {
+  return '<div class="tw"><table class="tbl"><thead><tr>' +
+    '<th>Mã phiếu</th><th>Ngày tạo</th><th>Người đề nghị</th><th>Phòng / đơn vị</th><th>Loại</th><th>Bộ phận xử lý</th><th>Thiết bị / dụng cụ</th>' +
+    '<th class="num">Tổng giá trị (đ)</th><th>Hạn xử lý</th><th>Trạng thái</th></tr></thead><tbody>' +
+    rows.map(function (x) {
+      var cx = x.han ? fDate(x.han) + (isLate(x) ? ' <span class="pr-Khẩn">(quá hạn)</span>' : '') + (x.hanNguon === 'ngayCan' ? '<div class="mut sm">tạm theo ngày cần</div>' : '') : '';
+      return '<tr class="click" tabindex="0" data-ma="' + esc(x.ma) + '">' +
+        '<td class="nowrap"><b>' + (x.canAct ? '<span class="dot" title="Chờ bạn xử lý"></span>' : '') + esc(x.ma) + '</b></td>' +
+        '<td class="nowrap">' + fDate(x.ngayTao) + '</td><td>' + esc(x.nguoiTaoTen) + '</td><td>' + esc(x.phong) + '</td>' +
+        '<td class="nowrap">' + esc(x.loaiDeNghi) + '</td><td>' + esc(x.boPhanXuLy) + '</td>' +
+        '<td><b>' + esc(x.tomTat) + '</b><div class="mut sm">' + esc(x.nhomTaiSan) + ' · ' + esc(x.soDong) + ' dòng · tổng SL ' + esc(x.tongSoLuong) + '</div></td>' +
+        '<td class="num">' + money(x.tongDuyet !== '' ? x.tongDuyet : x.tongDuKien) + '</td>' +
+        '<td class="nowrap">' + cx + '</td><td>' + badge(x.trangThai) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+}
+
+/** Dạng KANBAN: mỗi cột là một nhóm trạng thái, mỗi phiếu là một thẻ */
+function kanbanHtml(rows) {
+  return '<div class="kanban">' + KANBAN_COLS.map(function (c) {
+    var items = rows.filter(function (x) { return c.st.indexOf(x.trangThai) >= 0; });
+    return '<div class="kcol"><h4><span>' + esc(c.l) + '</span><span>' + items.length + '</span></h4>' +
+      items.map(function (x) {
+        return '<div class="kcard' + (isLate(x) ? ' late' : '') + '" tabindex="0" data-ma="' + esc(x.ma) + '">' +
+          '<b>' + (x.canAct ? '<span class="dot"></span>' : '') + esc(x.ma) + '</b>' +
+          '<div>' + esc(x.tomTat) + '</div><div class="mut sm">' + esc(x.phong) + ' · ' + esc(x.loaiDeNghi) + '</div>' +
+          '<div class="sm" style="margin-top:4px">' + (x.han ? 'Hạn ' + fDate(x.han) : '') + (x.boPhanXuLy ? ' · ' + esc(x.boPhanXuLy) : '') + '</div></div>';
+      }).join('') + '</div>';
+  }).join('') + '</div>';
+}
+
+/* ============================================================================
+   === PHẦN 2: CHI TIẾT PHIẾU ===
+   ============================================================================ */
+
+function openDetail(ma) {
+  call('api_get', S.actAs, ma).then(function (r) { showDetail(r); }).catch(fail);
+}
+
+/** Một dòng "nhãn – giá trị" (bỏ qua nếu giá trị trống). raw = true nếu giá trị đã là HTML an toàn. */
+function kv(label, val, raw) {
+  if (val === '' || val === null || val === undefined) return '';
+  return '<dt>' + esc(label) + '</dt><dd>' + (raw ? val : esc(val)) + '</dd>';
+}
+
+/** Thanh các bước xử lý (Đề nghị → … → Nghiệm thu) với bước hiện tại được tô nổi bật */
+function stepsHtml(p, mustLd) {
+  var st = p.trangThai;
+  // vị trí bước hiện tại theo trạng thái; 7 = đã xong hết
+  var curMap = { NHAP: 0, CHO_TP: 1, CHO_CVP: 2, CHO_LD: 3, CHO_VP: 4, DA_DUYET: 5, DANG_THUC_HIEN: 5, CHO_NGHIEM_THU: 6, HOAN_THANH: 7 };
+  var times = [true, p.tpThoiGian, p.cvpThoiGian, p.ldThoiGian, p.vpThoiGian];
+  var cur = curMap[st], bad = -1;
+  if (st === 'TRA_LAI' || st === 'TU_CHOI') {
+    bad = 1; for (var q = 4; q >= 2; q--) { if (times[q]) { bad = q; break; } }   // bước đã trả lại / từ chối = bước cuối có ghi thời gian
+    cur = bad;
+  }
+  var tpSkip = /^(Lãnh đạo phòng|Trưởng phòng) trực tiếp/.test(p.tpYKien || '');
+  var ldSkip = cur > 3 && !p.ldThoiGian;
+  var defs = [
+    ['Đề nghị', p.nguoiTaoTen, fDT(p.ngayTao)],
+    ['Lãnh đạo phòng', tpSkip ? 'Tự đề nghị' : p.tpNguoi, tpSkip ? '' : fDT(p.tpThoiGian)],
+    ['Chánh Văn phòng', p.cvpNguoi, fDT(p.cvpThoiGian)],
+    ['Lãnh đạo Sở', ldSkip ? 'Không cần' : (p.ldNguoi || (mustLd ? '' : '(nếu cần)')), fDT(p.ldThoiGian)],
+    ['Bộ phận xử lý', p.vpNguoi || p.boPhanXuLy, fDT(p.vpThoiGian)],
+    ['Thực hiện', p.nguoiThucHien, st === 'DANG_THUC_HIEN' ? 'Đang thực hiện' : fDT(p.ngayBatDau)],
+    ['Nghiệm thu', st === 'HOAN_THANH' ? 'Đạt' : '', st === 'HOAN_THANH' ? fDT(p.ntThoiGian) : '']
+  ];
+  return '<div class="steps">' + defs.map(function (d, i) {
+    var cls = '', mark = i + 1;
+    if (i === 0 && st !== 'NHAP') { cls = 'done'; mark = '✓'; }
+    else if (st === 'HUY') { cls = times[i] ? 'done' : ''; mark = times[i] ? '✓' : i + 1; }
+    else if (i === bad) { cls = 'bad'; mark = '!'; }
+    else if (cur === 7 || i < cur) { cls = 'done'; mark = '✓'; }
+    else if (i === cur) { cls = 'cur'; }
+    if (i === 1 && tpSkip) { cls = 'skip'; mark = '–'; }
+    if (i === 3 && ldSkip) { cls = 'skip'; mark = '–'; }
+    return '<div class="step ' + cls + '"><i>' + mark + '</i><b>' + d[0] + '</b><span>' + esc(d[1] || '') + (d[2] ? ' · ' + esc(d[2]) : '') + '</span></div>';
+  }).join('') + '</div>';
+}
+
+/** Khối "ý kiến" của một bước duyệt (ẩn nếu bước đó chưa xử lý) */
+function opinion(title, name, time, text, extra) {
+  if (!time && !text) return '';
+  return '<div class="sec"><h3>' + esc(title) + '</h3><dl class="kv">' +
+    kv('Người xử lý', name) + kv('Thời gian', fDT(time)) + (extra || '') + kv('Ý kiến', text) + '</dl></div>';
+}
+
+/** Bảng các thiết bị trong phiếu (tự thêm cột "Phương án / Thẩm định / Thực tế" khi đã có số liệu) */
+function itemsTable(items, p) {
+  var hasVp = items.some(function (i) { return i.phuongAn || i.giaTriDuyet !== ''; });
+  var hasTt = items.some(function (i) { return i.chiPhiThucTe !== ''; });
+  var sum = function (k) { return items.reduce(function (s, i) { return s + (Number(i[k]) || 0); }, 0); };
+  return '<div class="tw"><table class="tbl"><thead><tr><th>#</th><th>Thiết bị / dụng cụ</th><th class="num">SL</th><th>Vị trí</th><th>Tình trạng / lý do</th><th class="num">Dự kiến (đ)</th>' +
+    (hasVp ? '<th>Phương án</th><th class="num">Thẩm định (đ)</th>' : '') + (hasTt ? '<th class="num">Thực tế (đ)</th>' : '') + '</tr></thead><tbody>' +
+    items.map(function (i) {
+      return '<tr><td>' + esc(i.stt) + '</td><td><b>' + esc(i.tenThietBi) + '</b><div class="mut sm">' + esc(i.loaiThietBi) +
+        (i.cauHinh ? ' · ' + esc(i.cauHinh) : '') + (i.nguoiSuDung ? ' · Người dùng: ' + esc(i.nguoiSuDung) : '') + '</div></td>' +
+        '<td class="num nowrap">' + esc(i.soLuong) + ' ' + esc(i.donViTinh) + '</td><td>' + esc(i.viTri) + '</td>' +
+        '<td style="min-width:200px;white-space:pre-line">' + esc(i.hienTrang) + '</td><td class="num">' + money(i.giaTriDuKien) + '</td>' +
+        (hasVp ? '<td>' + esc(i.phuongAn) + (i.nhaCungCap ? '<div class="mut sm">' + esc(i.nhaCungCap) + '</div>' : '') + '</td><td class="num">' + money(i.giaTriDuyet) + '</td>' : '') +
+        (hasTt ? '<td class="num">' + money(i.chiPhiThucTe) + '</td>' : '') + '</tr>';
+    }).join('') +
+    '<tr class="tot"><td colspan="2">Tổng cộng (' + items.length + ' dòng)</td><td class="num">' + money(sum('soLuong')) + '</td><td></td><td></td><td class="num">' + money(sum('giaTriDuKien')) + '</td>' +
+    (hasVp ? '<td></td><td class="num">' + money(p.tongDuyet) + '</td>' : '') + (hasTt ? '<td class="num">' + money(p.tongThucTe) + '</td>' : '') + '</tr></tbody></table></div>';
+}
+
+/** Tên nút duyệt thay đổi theo bước hiện tại */
+function approveLabel(st) {
+  return { CHO_TP: 'Duyệt, chuyển Chánh Văn phòng', CHO_CVP: 'Duyệt, chọn người thực hiện', CHO_LD: 'Duyệt, chuyển bộ phận xử lý', CHO_VP: 'Xác nhận, chuyển thực hiện' }[st] || 'Duyệt';
+}
+
+/** Màn hình chi tiết một phiếu (hộp thoại rộng: nội dung bên trái, dòng thời gian bên phải) */
+function showDetail(r) {
+  var p = r.p, acts = r.actions, items = r.items || [];
+  var files = (p.tepDinhKem || []).map(function (f) {
+    return /^https:\/\//.test(f.url) ? '<a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>' : esc(f.name);
+  }).join('<br>');
+  var left = daysLeft(p.han), late = CLOSED.indexOf(p.trangThai) < 0 && p.trangThai !== 'NHAP' && left !== null;
+  var hanTxt = p.han ? fDate(p.han) + (late ? (left < 0 ? ' — ĐÃ QUÁ HẠN ' + (-left) + ' ngày' : left <= (S.d.config.sapQuaHan || 3) ? ' — còn ' + left + ' ngày' : '') : '') +
+    (p.hanNguon === 'ngayCan' ? ' (tạm theo ngày cần hoàn thành; Chánh Văn phòng chưa đặt hạn xử lý)' : '') : '';
+  var filesLd = (p.tepLanhDao || []).map(function (f) {
+    return /^https:\/\//.test(f.url) ? '<a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>' : esc(f.name);
+  }).join('<br>');
+  var pdfLink = /^https:\/\//.test(p.linkPdf || '') ? '<a href="' + esc(p.linkPdf) + '" target="_blank" rel="noopener">Mở tệp PDF đã xuất</a>' : '';
+  var html =
+    '<div class="md-h"><div><h2>' + esc(p.ma) + ' · ' + esc(p.loaiDeNghi || 'Phiếu nháp') + ': ' + esc(p.tomTat) + '</h2>' +
+    '<div style="margin-top:6px">' + badge(p.trangThai) + ' <span class="mut sm">Cập nhật ' + fDT(p.capNhat) + '</span></div></div>' +
+    '<button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b"><div class="dgrid"><div>' +
+    stepsHtml(p, r.mustLeader) +
+    ((p.trangThai === 'TRA_LAI' || p.trangThai === 'TU_CHOI' || p.trangThai === 'HUY') && p.lyDo ?
+      '<div class="note bad"><b>' + (p.trangThai === 'TRA_LAI' ? 'Lý do trả lại' : p.trangThai === 'TU_CHOI' ? 'Lý do từ chối' : 'Lý do hủy') + ':</b> ' + esc(p.lyDo) + '</div>' : '') +
+    (p.trangThai === 'DANG_THUC_HIEN' && p.ntYKien ? '<div class="note bad"><b>Nghiệm thu chưa đạt:</b> ' + esc(p.ntYKien) + '</div>' : '') +
+    '<div class="sec"><h3>Thông tin phiếu</h3><dl class="kv">' +
+    kv('Người đề nghị', p.nguoiTaoTen + (p.chucVu ? ' – ' + p.chucVu : '')) + kv('Phòng / đơn vị', p.phong) +
+    kv('Nhóm tài sản', p.nhomTaiSan) + kv('Loại đề nghị', p.loaiDeNghi) + kv('Bộ phận xử lý', p.boPhanXuLy) + kv('Người thực hiện', p.nguoiThucHien) +
+    kv('Mức ưu tiên', p.mucUuTien) + kv('Ngày cần hoàn thành (người đề nghị mong muốn)', p.ngayCan ? fDate(p.ngayCan) : '') + kv('Hạn xử lý', hanTxt) +
+    kv('Tệp đính kèm / báo giá', files, true) + kv('Phiếu PDF', pdfLink, true) + '</dl></div>' +
+    '<div class="sec"><h3>Thiết bị trong phiếu (' + items.length + ')</h3>' + itemsTable(items, p) + '</div>' +
+    opinion('Lãnh đạo phòng', p.tpNguoi, p.tpThoiGian, p.tpYKien) +
+    opinion('Chánh Văn phòng', p.cvpNguoi, p.cvpThoiGian, p.cvpYKien, kv('Hạn xử lý', p.hanXuLy ? fDate(p.hanXuLy) : '')) +
+    opinion('Lãnh đạo Sở', p.ldNguoi, p.ldThoiGian, p.ldYKien, kv('Tệp đính kèm', filesLd, true)) +
+    opinion('Bộ phận xử lý' + (p.boPhanXuLy ? ' – ' + p.boPhanXuLy : ''), p.vpNguoi, p.vpThoiGian, p.vpYKien) +
+    ((p.ngayBatDau || p.ketQuaThucHien) ? '<div class="sec"><h3>Thực hiện</h3><dl class="kv">' +
+      kv('Người thực hiện', p.nguoiThucHien) + kv('Bắt đầu', fDT(p.ngayBatDau)) + kv('Kết quả thực hiện', p.ketQuaThucHien) +
+      kv('Tổng chi phí thực tế', p.tongThucTe === '' ? '' : money(p.tongThucTe) + ' đ') + '</dl></div>' : '') +
+    (p.ntThoiGian && p.trangThai === 'HOAN_THANH' ? '<div class="sec"><h3>Nghiệm thu</h3><dl class="kv">' + kv('Thời gian', fDT(p.ntThoiGian)) + kv('Ngày hoàn thành', fDate(p.ngayHoanThanh)) + kv('Ý kiến', p.ntYKien) + '</dl></div>' : '') +
+    '</div><aside class="dside"><div class="tl-wrap"><h3 style="margin-bottom:8px">Dòng thời gian xử lý</h3><ul class="tl">' +
+    r.log.map(function (l) {
+      return '<li><b>' + esc(l.action) + '</b><div class="sm">' + esc(l.who) + ' <span class="mut">(' + fDT(l.time) + ')</span></div>' +
+        (l.from || l.to ? '<div class="mut sm">' + esc(stLabel(l.from) || '—') + ' → ' + esc(stLabel(l.to)) + '</div>' : '') +
+        (l.note ? '<div class="note">' + esc(l.note) + '</div>' : '') + '</li>';
+    }).join('') + '</ul></div></aside></div></div><div class="md-f" id="dfoot"></div>';
+  var m = openModal(html);
+  m.setAttribute('data-ma', p.ma);          // để nút Làm mới biết hộp thoại này là chi tiết phiếu nào
+  var foot = $('#dfoot', m);
+  // BTN: mã thao tác -> [chữ trên nút, kiểu nút]. Mã thao tác do máy chủ quy định (Workflow.gs), không đổi mã, chỉ đổi chữ.
+  var BTN = {
+    edit: [p.trangThai === 'NHAP' ? 'Tiếp tục soạn phiếu' : 'Chỉnh sửa và gửi lại', 'pri'],
+    approve: [approveLabel(p.trangThai), 'ok'], transfer: ['Chuyển bộ phận khác', 'warn'], assign: ['Phân công người thực hiện', 'pri'], deadline: ['Điều chỉnh hạn xử lý', 'pri'],
+    start: ['Bắt đầu thực hiện', 'pri'], complete: ['Báo hoàn tất thực hiện', 'ok'],
+    accept: ['Nghiệm thu đạt', 'ok'], notpass: ['Nghiệm thu chưa đạt', 'warn'],
+    'return': ['Trả lại, yêu cầu bổ sung', 'warn'], reject: ['Từ chối', 'danger'], cancel: [p.trangThai === 'NHAP' ? 'Xóa nháp' : 'Hủy phiếu', 'danger']
+  };
+  var order = ['edit', 'approve', 'accept', 'start', 'complete', 'assign', 'deadline', 'transfer', 'notpass', 'return', 'reject', 'cancel'];
+  var btns = order.filter(function (a) { return acts.indexOf(a) >= 0; }).map(function (a) {
+    return '<button class="btn ' + BTN[a][1] + '" data-a="' + a + '">' + BTN[a][0] + '</button>';
+  }).join('');
+  var canPrint = p.trangThai !== 'NHAP';
+  var aiBtn = aiOn() && p.trangThai !== 'NHAP' && ['approve', 'return', 'reject', 'accept', 'assign', 'transfer'].some(function (x) { return acts.indexOf(x) >= 0; }) ? '<button class="btn" data-ai title="AI tóm tắt phiếu và nêu điểm cần lưu ý">✨ Gợi ý AI</button>' : '';
+  foot.innerHTML = btns + aiBtn + (canPrint ? '<button class="btn" data-pdf>Xuất PDF</button><button class="btn" data-print>In phiếu</button>' : '') + '<button class="btn" data-rf title="Tải lại phiếu này với dữ liệu mới nhất">⟳ Làm mới</button><button class="btn" data-close>Đóng</button>';
+  var rfb = $('[data-rf]', foot); if (rfb) rfb.addEventListener('click', refreshAll);
+  var ab = $('[data-ai]', foot); if (ab) ab.addEventListener('click', function () { aiSuggestDialog(p.ma); });
+  var pr = $('[data-print]', foot); if (pr) pr.addEventListener('click', function () { openPrint(r); });
+  var pf = $('[data-pdf]', foot);
+  if (pf) pf.addEventListener('click', function () {
+    call('api_pdf', S.actAs, p.ma).then(function (x) {
+      toast('Đã xuất PDF và lưu vào Drive.');
+      window.open(x.url, '_blank', 'noopener');
+    }).catch(fail);
+  });
+  $$('[data-a]', foot).forEach(function (b) {
+    b.addEventListener('click', function () {
+      var a = b.getAttribute('data-a');
+      if (a === 'edit') { closeModal(m); S.view = 'create'; go('create', { p: p, items: items }); }
+      else actionDialog(m, r, a);
+    });
+  });
+}
+
+/* ============================================================================
+   === PHẦN 3: HỘP THOẠI THAO TÁC ===
+   ============================================================================ */
+
+/** Tiêu đề hộp thoại theo thao tác */
+function actionTitle(a, st) {
+  return { approve: approveLabel(st), 'return': 'Trả lại, yêu cầu bổ sung', reject: 'Từ chối phiếu', cancel: 'Hủy phiếu', start: 'Bắt đầu thực hiện',
+    complete: 'Báo hoàn tất thực hiện', transfer: 'Chuyển bộ phận xử lý khác', assign: 'Phân công người thực hiện', deadline: 'Điều chỉnh hạn xử lý',
+    accept: 'Nghiệm thu đạt', notpass: 'Nghiệm thu chưa đạt' }[a];
+}
+
+function userOptions(list, sel, ph) {
+  return '<option value="">' + esc(ph) + '</option>' + (list || []).map(function (u) {
+    return '<option value="' + esc(u.email) + '"' + (u.email === sel ? ' selected' : '') + '>' + esc(u.ten + (u.boPhan ? ' (' + u.boPhan + ')' : '')) + '</option>';
+  }).join('');
+}
+
+function actionDialog(parent, r, a) {
+  var p = r.p, items = r.items || [], cat = S.d.catalog, st = p.trangThai;
+  var needNote = a === 'return' || a === 'reject' || a === 'transfer' || a === 'notpass' || a === 'deadline';   // các thao tác BẮT BUỘC ghi lý do
+  var wide = (a === 'approve' && st === 'CHO_VP') || a === 'complete';
+  var h = '<div class="md-h"><h2>' + esc(actionTitle(a, st)) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+    '<p class="mut sm" style="margin-top:0">' + esc(p.ma) + ' · ' + esc(p.tomTat) + '</p><div id="aerr"></div>';
+
+  // --- Bộ phận xử lý duyệt: chọn phương án + thẩm định giá + (tuỳ chọn) người thực hiện
+  if (a === 'approve' && st === 'CHO_VP') {
+    h += '<p class="sm">Chọn phương án xử lý và thẩm định giá trị cho từng thiết bị. Sau khi xác nhận, phiếu chuyển sang bước thực hiện.</p><div class="tw"><table class="tbl"><thead><tr><th>#</th><th>Thiết bị</th><th>Phương án xử lý *</th><th>Giá trị thẩm định (đ)</th><th>Đơn vị thực hiện</th></tr></thead><tbody>' +
+      items.map(function (i, k) {
+        return '<tr><td>' + (k + 1) + '</td><td><b>' + esc(i.tenThietBi) + '</b><div class="mut sm">SL ' + esc(i.soLuong) + ' · dự kiến ' + money(i.giaTriDuKien) + ' đ</div></td>' +
+          '<td><select data-k="phuongAn" data-i="' + k + '"><option value="">— Chọn —</option>' + (cat.PhuongAn || []).map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select></td>' +
+          '<td><input type="number" min="0" step="1000" data-k="giaTriDuyet" data-i="' + k + '" value="' + esc(i.giaTriDuKien) + '"></td>' +
+          '<td><input type="text" data-k="nhaCungCap" data-i="' + k + '" maxlength="300"></td></tr>';
+      }).join('') + '</tbody></table></div><p class="hint" id="a-sum"></p>' +
+      '<div class="fg" style="margin-top:10px"><label class="l" for="a-th">Người thực hiện <span class="req">*</span> (do Chánh Văn phòng chọn; có thể đổi)</label><select id="a-th">' +
+      userOptions(r.nguoiThucHienDs, p.nguoiThucHienEmail, '— Chọn người —') + '</select></div>';
+  }
+  // --- Chánh Văn phòng duyệt: CHỌN NGƯỜI THỰC HIỆN + quyết định có trình lãnh đạo Sở hay không
+  if (a === 'approve' && st === 'CHO_CVP') {
+    var c = S.d.config, tot = p.tongDuyet !== '' ? p.tongDuyet : p.tongDuKien;
+    var bp0 = p.boPhanXuLy || defaultBoPhan(p.nhomTaiSan);
+    h += '<p class="sm">Tổng giá trị dự kiến: <b>' + money(tot) + ' đ</b> (' + items.length + ' thiết bị). Nhóm tài sản: <b>' + esc(p.nhomTaiSan) + '</b>.</p>' +
+      '<div class="fg"><label class="l" for="a-bp">Bộ phận xử lý <span class="req">*</span></label><select id="a-bp"><option value="">— Chọn bộ phận —</option>' +
+      (cat.BoPhan || []).map(function (x) { return '<option' + (x === bp0 ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select>' +
+      '<div class="hint">Gợi ý theo nhóm tài sản, có thể đổi.</div></div>' +
+      '<div class="fg"><label class="l" for="a-th">Người thực hiện <span class="req">*</span></label><select id="a-th"></select>' +
+      '<div class="hint">Danh sách theo bộ phận đã chọn.</div></div>' +
+      '<div class="fg"><label class="l" for="a-han">Hạn xử lý <span class="req">*</span></label><input type="date" id="a-han" min="' + todayStr() + '">' +
+      '<div class="hint">Ngày bộ phận xử lý phải hoàn thành phiếu; là căn cứ tính quá hạn / sắp quá hạn.' +
+      (p.ngayCan ? ' Người đề nghị mong muốn: <b>' + fDate(p.ngayCan) + '</b> (chỉ để tham khảo).' : '') + '</div></div>';
+    if (r.mustLeader) {
+      h += '<div class="note">Theo cấu hình, mọi phiếu đều do lãnh đạo Sở (Giám đốc / Phó Giám đốc) duyệt. Sau khi bạn duyệt, phiếu chuyển lên lãnh đạo Sở.</div>';
+    } else if (r.mayLeader) {
+      if (r.warnLeader) h += '<div class="note">Giá trị phiếu từ ' + money(c.nguongLanhDao) + ' đ trở lên: <b>nên trình lãnh đạo Sở</b> duyệt.</div>';
+      h += '<label class="cb" style="margin:6px 0"><input type="checkbox" id="a-ld"' + (r.warnLeader ? ' checked' : '') + '> Trình lãnh đạo Sở (Giám đốc / Phó Giám đốc) duyệt</label>' +
+        '<p class="hint">Nếu không chọn, phiếu chuyển thẳng sang bộ phận xử lý.</p>';
+    } else {
+      h += '<div class="note">Bạn duyệt xong, phiếu chuyển sang bộ phận xử lý.</div>';
+    }
+  }
+  // --- Chuyển bộ phận khác (bắt buộc lý do)
+  if (a === 'transfer') {
+    h += '<div class="fg"><label class="l" for="a-bp">Chuyển sang bộ phận <span class="req">*</span></label><select id="a-bp"><option value="">— Chọn bộ phận —</option>' +
+      (cat.BoPhan || []).filter(function (x) { return x !== p.boPhanXuLy; }).map(function (x) { return '<option>' + esc(x) + '</option>'; }).join('') + '</select>' +
+      '<div class="hint">Hiện đang ở bộ phận: <b>' + esc(p.boPhanXuLy) + '</b>. Việc chuyển được ghi vào nhật ký.</div></div>';
+  }
+  // --- Điều chỉnh hạn xử lý (Chánh / Phó Chánh VP, sau khi đã phân công)
+  if (a === 'deadline') {
+    h += '<div class="fg"><label class="l" for="a-han">Hạn xử lý mới <span class="req">*</span></label><input type="date" id="a-han" min="' + todayStr() + '" value="' + esc(p.hanXuLy || '') + '">' +
+      '<div class="hint">Hạn hiện tại: <b>' + (p.hanXuLy ? fDate(p.hanXuLy) : 'chưa đặt') + '</b>. Việc điều chỉnh được ghi vào nhật ký.</div></div>';
+  }
+  // --- Phân công người thực hiện
+  if (a === 'assign') {
+    h += '<div class="fg"><label class="l" for="a-th">Người thực hiện <span class="req">*</span></label><select id="a-th">' +
+      userOptions(r.nguoiThucHienDs, p.nguoiThucHienEmail, '— Chọn người —') + '</select></div>';
+  }
+  // --- Báo hoàn tất: kết quả bắt buộc + chi phí thực tế từng thiết bị
+  if (a === 'complete') {
+    h += '<div class="fg"><label class="l" for="a-kq">Kết quả thực hiện <span class="req">*</span></label><textarea id="a-kq" placeholder="Đã làm gì, kết quả ra sao (biên bản bàn giao, linh kiện thay thế…)"></textarea></div>' +
+      '<p class="sm">Chi phí thực tế từng thiết bị:</p><div class="tw"><table class="tbl"><thead><tr><th>#</th><th>Thiết bị</th><th class="num">Thẩm định (đ)</th><th>Chi phí thực tế (đ)</th></tr></thead><tbody>' +
+      items.map(function (i, k) {
+        return '<tr><td>' + (k + 1) + '</td><td><b>' + esc(i.tenThietBi) + '</b></td><td class="num">' + money(i.giaTriDuyet) + '</td>' +
+          '<td><input type="number" min="0" step="1000" data-k="chiPhiThucTe" data-i="' + k + '" value="' + esc(i.giaTriDuyet) + '"></td></tr>';
+      }).join('') + '</tbody></table></div>' +
+      '<p class="hint">Sau khi bạn báo hoàn tất, phiếu chuyển sang “Chờ nghiệm thu” để người đề nghị xác nhận.</p>';
+  } else if (a === 'start') {
+    h += '<p>Xác nhận bắt đầu thực hiện đề nghị này?</p>';
+  } else if (a !== 'assign') {
+    var lab = needNote ? (a === 'transfer' ? 'Lý do chuyển <span class="req">*</span>' : 'Lý do <span class="req">*</span>') :
+      a === 'cancel' ? 'Lý do hủy (không bắt buộc)' : 'Ý kiến (không bắt buộc)';
+    h += '<div class="fg" style="margin-top:12px"><label class="l" for="a-yk">' + lab + '</label>' +
+      '<textarea id="a-yk" placeholder="' + (needNote ? 'Nêu rõ lý do / nội dung cần bổ sung' : '') + '"></textarea></div>';
+  }
+  // --- Lãnh đạo Sở: đính kèm tệp (duyệt / trả lại / từ chối)
+  var ldFiles = [], ldOn = st === 'CHO_LD' && (a === 'approve' || a === 'return' || a === 'reject');
+  if (ldOn) {
+    h += '<div class="fg"><label class="l">Tệp đính kèm</label><div class="up"><input type="file" id="a-file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp"></div>' +
+      '<div id="a-flist"></div><div class="hint">Không bắt buộc. Tối đa 8 tệp, mỗi tệp không quá 25 MB.</div></div>';
+  }
+  h += '</div><div class="md-f"><button class="btn" data-close>Quay lại</button><button class="btn ' +
+    (a === 'reject' || a === 'cancel' ? 'danger' : a === 'return' || a === 'notpass' || a === 'transfer' ? 'warn' : 'ok') + '" id="a-go">Xác nhận</button></div>';
+  var m = openModal(h, wide ? '' : 's');
+
+  if (ldOn) {
+    var showLd = function () { fileChips($('#a-flist', m), ldFiles, showLd); };
+    $('#a-file', m).addEventListener('change', function (e) { uploadFiles([].slice.call(e.target.files || []), ldFiles, showLd); e.target.value = ''; });
+  }
+  // Chánh Văn phòng: danh sách người thực hiện đổi theo bộ phận vừa chọn
+  if (a === 'approve' && st === 'CHO_CVP') {
+    var fillTh = function () {
+      var bp = $('#a-bp', m).value, cur = $('#a-th', m).value || p.nguoiThucHienEmail;
+      var list = (r.nguoiThucHienDs || []).filter(function (u) { return bp && (!u.boPhan || u.boPhan === bp); });
+      $('#a-th', m).innerHTML = userOptions(list, cur, bp ? '— Chọn người —' : '— Chọn bộ phận trước —');
+    };
+    $('#a-bp', m).addEventListener('change', fillTh); fillTh();
+  }
+  // Cập nhật dòng "Tổng thẩm định" khi gõ giá (chỉ ở bước bộ phận xử lý)
+  function updSum() {
+    var el = $('#a-sum', m); if (!el) return;
+    var s = 0; $$('input[data-k="giaTriDuyet"]', m).forEach(function (x) { s += Number(x.value) || 0; });
+    el.textContent = 'Tổng thẩm định: ' + money(s) + ' đ.';
+  }
+  $$('input[data-k="giaTriDuyet"]', m).forEach(function (x) { x.addEventListener('input', updSum); });
+  updSum();
+
+  $('#a-go', m).addEventListener('click', function () {
+    var pl = {}, g = function (id) { var e = $(id, m); return e ? e.value : ''; };
+    pl.ykien = g('#a-yk'); pl.ketQua = g('#a-kq'); pl.boPhan = g('#a-bp'); pl.nguoiThucHien = g('#a-th');
+    pl.chuyenLanhDao = !!($('#a-ld', m) && $('#a-ld', m).checked);
+    pl.hanXuLy = g('#a-han'); pl.tep = JSON.stringify(ldFiles);
+    pl.items = items.map(function () { return {}; });
+    $$('[data-i]', m).forEach(function (x) { pl.items[+x.getAttribute('data-i')][x.getAttribute('data-k')] = x.value; });
+    var err = '';
+    if (needNote && a !== 'transfer' && !pl.ykien.trim()) err = 'Vui lòng nhập lý do.';
+    if (a === 'transfer' && !pl.boPhan) err = 'Chọn bộ phận nhận phiếu.';
+    if (a === 'transfer' && pl.boPhan && !pl.ykien.trim()) err = 'Vui lòng nhập lý do chuyển bộ phận.';
+    if (a === 'approve' && st === 'CHO_CVP' && !pl.boPhan) err = 'Chọn bộ phận xử lý.';
+    else if ((a === 'assign' || (a === 'approve' && (st === 'CHO_CVP' || st === 'CHO_VP'))) && !pl.nguoiThucHien) err = 'Chọn người thực hiện.';
+    if (a === 'complete' && !pl.ketQua.trim()) err = 'Vui lòng ghi kết quả thực hiện.';
+    if ((a === 'deadline' || (a === 'approve' && st === 'CHO_CVP')) && !err) {
+      if (!pl.hanXuLy) err = 'Nhập Hạn xử lý.';
+      else if (pl.hanXuLy < todayStr()) err = 'Hạn xử lý không được trước ngày hôm nay.';
+      else if (a === 'deadline' && pl.hanXuLy === (p.hanXuLy || '')) err = 'Hạn xử lý chưa thay đổi.';
+    }
+    if (a === 'approve' && st === 'CHO_VP' && pl.items.some(function (x) { return !x.phuongAn; })) err = 'Vui lòng chọn phương án xử lý cho từng thiết bị.';
+    if (err) { $('#aerr', m).innerHTML = '<div class="err">' + esc(err) + '</div>'; return; }
+    call('api_action', S.actAs, p.ma, a, pl).then(function () {
+      closeModal(m); closeModal(parent);
+      toast('Đã cập nhật phiếu ' + p.ma);
+      return loadList().then(function () { if (a !== 'cancel') openDetail(p.ma); });
+    }).catch(function (e) { $('#aerr', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/* ============================================================================
+   === PHẦN 4: FORM LẬP / SỬA PHIẾU ===
+   ============================================================================ */
+
+/** Tạo danh sách <option>. sel = giá trị đang chọn; ph = dòng gợi ý đầu tiên */
+function opts(list, sel, ph) {
+  list = (list || []).slice();
+  if (sel && list.indexOf(sel) < 0) list.push(sel);
+  return (ph ? '<option value="">' + esc(ph) + '</option>' : '') + list.map(function (x) {
+    return '<option' + (x === sel ? ' selected' : '') + '>' + esc(x) + '</option>';
+  }).join('');
+}
+
+/** Bộ phận xử lý MẶC ĐỊNH theo nhóm tài sản (đọc cột BoPhanMacDinh song song với NhomTaiSan trong sheet DanhMuc) */
+function defaultBoPhan(nhom) {
+  var c = S.d.catalog, i = (c.NhomTaiSan || []).indexOf(nhom);
+  return i >= 0 ? ((c.BoPhanMacDinh || [])[i] || '') : '';
+}
+/** Các loại đề nghị được chọn ứng với nhóm tài sản ("Cấp phát" chỉ dành cho nhóm Văn phòng phẩm) */
+function loaiOptions(nhom) {
+  return (S.d.catalog.LoaiDeNghi || []).filter(function (l) { return l !== S.d.capPhat.LOAI || nhom === S.d.capPhat.NHOM; });
+}
+
+/** Khung nhập MỘT thiết bị trong phiếu. Thêm ô nhập: thêm một khối <div class="fg"> với data-f="tên_cột". */
+function itemCard(it, k) {
+  var c = S.d.catalog, v = function (key) { return esc(it[key] === undefined || it[key] === null ? '' : it[key]); };
+  return '<div class="itc" data-idx="' + k + '"><div class="itc-h"><b class="itc-n">Thiết bị ' + (k + 1) + '</b>' +
+    '<button type="button" class="btn sm danger" data-rmitem>Xóa dòng</button></div>' +
+    '<div class="grid3"><div class="fg"><label class="l">Loại thiết bị <span class="req">*</span></label><select data-f="loaiThietBi">' + opts(c.LoaiThietBi, it.loaiThietBi, '— Chọn —') + '</select></div>' +
+    '<div class="fg" style="grid-column:span 2"><label class="l">Tên thiết bị / dụng cụ <span class="req">*</span></label><input type="text" data-f="tenThietBi" maxlength="300" value="' + v('tenThietBi') + '" placeholder="VD: Máy in HP LaserJet Pro M404dn"></div></div>' +
+    '<div class="fg"><label class="l">Cấu hình / thông số</label><input type="text" data-f="cauHinh" maxlength="500" value="' + v('cauHinh') + '"></div>' +
+    '<div class="grid3"><div class="fg"><label class="l">Người sử dụng</label><input type="text" data-f="nguoiSuDung" maxlength="200" value="' + v('nguoiSuDung') + '"></div>' +
+    '<div class="fg"><label class="l">Vị trí / nơi sử dụng</label><input type="text" data-f="viTri" maxlength="300" value="' + v('viTri') + '"></div>' +
+    '<div class="fg"><label class="l">Giá trị dự kiến (đồng)</label><input type="number" data-f="giaTriDuKien" min="0" step="1000" value="' + v('giaTriDuKien') + '"></div></div>' +
+    '<div class="grid3"><div class="fg"><label class="l">Số lượng <span class="req">*</span></label><input type="number" data-f="soLuong" min="1" step="1" value="' + (it.soLuong === undefined || it.soLuong === '' ? 1 : v('soLuong')) + '"></div>' +
+    '<div class="fg"><label class="l">Đơn vị tính</label><select data-f="donViTinh">' + opts(c.DonViTinh, it.donViTinh) + '</select></div><div></div></div>' +
+    '<div class="fg"><label class="l">Tình trạng, lý do hư hỏng / nhu cầu <span class="req">*</span></label><textarea data-f="hienTrang" maxlength="3000" placeholder="Mô tả tình trạng hỏng hóc hoặc nhu cầu cần trang bị…">' + v('hienTrang') + '</textarea></div></div>';
+}
+
+/** Đọc dữ liệu các thiết bị người dùng đang nhập trên form */
+function readItems() {
+  return $$('#items .itc').map(function (card) {
+    var o = {};
+    $$('[data-f]', card).forEach(function (x) { o[x.getAttribute('data-f')] = x.value; });
+    return o;
+  });
+}
+
+/** Màn hình lập phiếu mới, hoặc sửa phiếu Nháp / Bị trả lại (arg = { p, items }) */
+function viewCreate(arg) {
+  var d = S.d, c = d.catalog, p = arg && arg.p ? arg.p : null;
+  var items = p ? (arg.items || []).map(function (i) { return Object.assign({}, i); }) : [{}];
+  if (!items.length) items = [{}];
+  S.form.files = p ? (p.tepDinhKem || []).slice() : [];
+  var v = function (k, def) { return p ? esc(p[k]) : (def === undefined ? '' : esc(def)); };
+  var priv = isPriv(), cfg = d.config;
+  var isDraft = !p || p.trangThai === 'NHAP';
+  var nhom0 = p ? p.nhomTaiSan : '';
+  var thr = cfg.buocLanhDao === 'LUON' ? 'Phiếu luôn được trình lãnh đạo Sở.' :
+    cfg.buocLanhDao === 'KHONG' ? 'Chánh Văn phòng duyệt xong là chuyển bộ phận xử lý.' :
+    'Chánh Văn phòng (hoặc Phó Chánh Văn phòng) quyết định có trình lãnh đạo Sở hay không; phiếu từ ' + money(cfg.nguongLanhDao) + ' đồng trở lên sẽ có cảnh báo.';
+  $('#view').innerHTML =
+    '<div class="head"><h2>' + (p ? (isDraft ? 'Soạn phiếu ' : 'Chỉnh sửa phiếu ') + esc(p.ma) : 'Lập phiếu đề nghị mới') + '</h2></div>' +
+    (p && p.lyDo && !isDraft ? '<div class="note bad" style="margin-bottom:14px"><b>Lý do trả lại:</b> ' + esc(p.lyDo) + '</div>' : '') +
+    '<form class="card" id="f" novalidate><div id="ferr"></div>' +
+    '<p class="mut sm" style="margin-top:0">Quy trình: Người đề nghị → Lãnh đạo phòng → Chánh Văn phòng (chọn bộ phận xử lý và người thực hiện) → (Lãnh đạo Sở) → Bộ phận xử lý xác nhận → Thực hiện → Nghiệm thu. ' + esc(thr) + '</p>' +
+    (isDraft ? aiDraftHtml() : '') +
+    '<div class="grid3">' +
+    '<div class="fg"><label class="l" for="f-nhom">Nhóm tài sản <span class="req">*</span></label><select id="f-nhom">' + opts(c.NhomTaiSan, nhom0, '— Chọn —') + '</select></div>' +
+    '<div class="fg"><label class="l" for="f-loai">Loại đề nghị <span class="req">*</span></label><select id="f-loai"></select><div class="hint" id="f-loai-h">Một phiếu có một loại đề nghị.</div></div></div>' +
+    '<div class="grid3">' +
+    '<div class="fg"><label class="l" for="f-phong">Phòng / đơn vị</label><select id="f-phong"' + (priv ? '' : ' disabled') + '>' + opts(c.PhongBan, (p && p.phong) || d.user.phong) + '</select>' + (priv ? '<div class="hint">Văn phòng có thể lập phiếu thay cho phòng khác.</div>' : '') + '</div>' +
+    '<div class="fg"><label class="l" for="f-ut">Mức ưu tiên</label><select id="f-ut">' + opts(c.MucUuTien, p && p.mucUuTien) + '</select></div>' +
+    '<div class="fg"><label class="l" for="f-nc">Ngày cần hoàn thành</label><input type="date" id="f-nc" value="' + v('ngayCan') + '"></div></div>' +
+    '<h3>Danh sách thiết bị / dụng cụ</h3>' +
+    '<div class="itbar"><button type="button" class="btn sm" id="f-inv">Chọn từ thiết bị đang sử dụng</button> ' +
+    '<button type="button" class="btn sm" id="f-add">+ Thêm dòng thiết bị</button><span class="mut sm" id="f-sum" style="margin-left:auto"></span></div>' +
+    '<div id="items">' + items.map(itemCard).join('') + '</div>' +
+    '<div class="fg"><label class="l">Tệp đính kèm (ảnh hiện trạng, báo giá…)</label><div class="up"><input type="file" id="f-file" multiple accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.webp">' +
+    '</div><div id="flist"></div><div class="hint">Tối đa 8 tệp, mỗi tệp không quá 25 MB.</div></div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button type="button" class="btn" id="f-cancel">Hủy</button>' +
+    (isDraft ? '<button type="button" class="btn" id="f-draft">Lưu nháp</button>' : '') +
+    '<button type="submit" class="btn pri" id="f-send">' + (p && !isDraft ? 'Gửi lại phiếu' : 'Gửi đề nghị') + '</button></div></form>';
+
+  // --- Loại đề nghị phụ thuộc nhóm tài sản; bộ phận xử lý tự gợi ý theo nhóm (cho đến khi người dùng tự đổi)
+  function refreshLoai() {
+    var nhom = $('#f-nhom').value, cur = $('#f-loai').value || (p ? p.loaiDeNghi : '');
+    var list = loaiOptions(nhom);
+    $('#f-loai').innerHTML = opts(list, list.indexOf(cur) >= 0 ? cur : '', '— Chọn —').replace(/<option>\s*<\/option>/g, '');
+    $('#f-loai-h').textContent = nhom === d.capPhat.NHOM ? 'Nhóm “' + d.capPhat.NHOM + '” được chọn thêm loại “' + d.capPhat.LOAI + '”.' : 'Một phiếu có một loại đề nghị.';
+  }
+  $('#f-nhom').addEventListener('change', function () {
+    refreshLoai();
+  });
+  refreshLoai();
+
+  fileList();
+  function renum() {
+    $$('#items .itc').forEach(function (card, i) { card.setAttribute('data-idx', i); $('.itc-n', card).textContent = 'Thiết bị ' + (i + 1); });
+    $$('#items [data-rmitem]').forEach(function (b) { b.hidden = $$('#items .itc').length < 2; });
+    var s = 0; readItems().forEach(function (i) { s += Number(i.giaTriDuKien) || 0; });
+    $('#f-sum').textContent = $$('#items .itc').length + ' dòng · tổng dự kiến ' + money(s) + ' đ';
+  }
+  function addItem(it) {
+    var n = $$('#items .itc').length;
+    if (n >= 30) { toast('Tối đa 30 thiết bị mỗi phiếu.', true); return; }
+    var w = document.createElement('div'); w.innerHTML = itemCard(it || {}, n);
+    $('#items').appendChild(w.firstChild); renum();
+  }
+  $('#items').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-rmitem]'); if (!b) return;
+    if ($$('#items .itc').length > 1) { b.closest('.itc').remove(); renum(); }
+  });
+  $('#items').addEventListener('input', renum);
+  $('#f-add').addEventListener('click', function () { addItem({}); });
+  $('#f-inv').addEventListener('click', function () {
+    var phong = $('#f-phong').value;
+    call('api_inventory', S.actAs, phong).then(function (list) {
+      inventoryDialog(list || [], phong, function (picked) {
+        var cur = $$('#items .itc');
+        if (cur.length === 1 && !readItems()[0].tenThietBi) cur[0].remove();
+        picked.forEach(function (x) {
+          addItem({ loaiThietBi: x.loaiThietBi, tenThietBi: x.tenThietBi, cauHinh: x.cauHinh, nguoiSuDung: x.nguoiSuDung, soLuong: 1, hienTrang: '' });
+        });
+        renum();
+      });
+    }).catch(fail);
+  });
+  renum();
+  // Trợ lý AI: áp gợi ý vào form (người dùng vẫn phải xem, sửa và tự bấm Gửi)
+  aiDraftBind(function (r) {
+    if (r.nhomTaiSan) { $('#f-nhom').value = r.nhomTaiSan; refreshLoai(); }
+    if (r.loaiDeNghi && loaiOptions($('#f-nhom').value).indexOf(r.loaiDeNghi) >= 0) $('#f-loai').value = r.loaiDeNghi;
+    if (r.mucUuTien) $('#f-ut').value = r.mucUuTien;
+    var cur = $$('#items .itc');
+    if (r.items.length && cur.length === 1 && !readItems()[0].tenThietBi) cur[0].parentNode.removeChild(cur[0]);
+    r.items.forEach(function (x) { addItem(x); });
+    renum();
+  });
+  $('#f-cancel').addEventListener('click', function () { go('list'); });
+  $('#f-file').addEventListener('change', onFiles);
+
+  /** Gom dữ liệu form và gửi máy chủ. nhap = true: chỉ lưu nháp (không bắt buộc đủ thông tin). */
+  function submit(nhap) {
+    var g = function (id) { return $(id).value; };
+    var its = readItems();
+    var data = {
+      phong: g('#f-phong'), nhomTaiSan: g('#f-nhom'), loaiDeNghi: g('#f-loai'), mucUuTien: g('#f-ut'), ngayCan: g('#f-nc'),
+      items: its, tepDinhKem: JSON.stringify(S.form.files), nhap: !!nhap
+    };
+    var errs = [];
+    if (!nhap) {
+      if (!data.nhomTaiSan) errs.push('Chọn nhóm tài sản.');
+      if (!data.loaiDeNghi) errs.push('Chọn loại đề nghị.');
+      its.forEach(function (i, k) {
+        var pre = 'Thiết bị ' + (k + 1) + ': ';
+        if (!i.loaiThietBi) errs.push(pre + 'chọn loại thiết bị.');
+        if (!String(i.tenThietBi || '').trim()) errs.push(pre + 'nhập tên thiết bị / dụng cụ.');
+        if (!(Number(i.soLuong) > 0)) errs.push(pre + 'số lượng phải lớn hơn 0.');
+        if (!String(i.hienTrang || '').trim()) errs.push(pre + 'nhập tình trạng / lý do.');
+      });
+    }
+    if (errs.length) { $('#ferr').innerHTML = '<div class="err">' + esc(errs.join('\n')) + '</div>'; window.scrollTo(0, 0); return; }
+    call('api_save', S.actAs, p ? p.ma : '', data).then(function (ma) {
+      toast(nhap ? 'Đã lưu nháp ' + ma : 'Đã gửi phiếu ' + ma);
+      S.view = 'list'; S.filter = Object.assign(newFilter(), { chip: nhap ? 'NHAP' : 'OWN' });
+      return loadList().then(function () { renderShell(); if (!nhap) openDetail(ma); });
+    }).catch(function (e2) { $('#ferr').innerHTML = '<div class="err">' + esc(e2.message) + '</div>'; window.scrollTo(0, 0); });
+  }
+  var dr = $('#f-draft'); if (dr) dr.addEventListener('click', function () { submit(true); });
+  $('#f').addEventListener('submit', function (e) { e.preventDefault(); submit(false); });
+}
+
+/** Hộp thoại chọn thiết bị đang sử dụng của phòng để thêm vào phiếu */
+function inventoryDialog(list, phong, done) {
+  var h = '<div class="md-h"><h2>Thiết bị đang sử dụng' + (phong ? ' · ' + esc(phong) : '') + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">';
+  if (!list.length) {
+    h += '<div class="empty">Chưa có dữ liệu thiết bị đang sử dụng của phòng này. Quản trị viên nhập ở mục Quản trị › Nhập thiết bị.</div></div><div class="md-f"><button class="btn" data-close>Đóng</button></div>';
+    openModal(h, 's'); return;
+  }
+  h += '<input type="search" id="inv-q" placeholder="Tìm theo người sử dụng, tên thiết bị…" aria-label="Tìm thiết bị"><div class="tw" style="max-height:50vh;overflow:auto;margin-top:8px"><table class="tbl"><thead><tr><th></th><th>Người sử dụng</th><th>Loại</th><th>Tên thiết bị</th><th>Cấu hình</th><th>Tình trạng</th></tr></thead><tbody id="inv-b">' +
+    list.map(function (x, i) {
+      return '<tr data-i="' + i + '" data-s="' + esc((x.nguoiSuDung + ' ' + x.tenThietBi + ' ' + x.loaiThietBi + ' ' + x.cauHinh).toLowerCase()) + '"><td><input type="checkbox" value="' + i + '"></td><td>' + esc(x.nguoiSuDung) + '</td><td>' + esc(x.loaiThietBi) + '</td><td>' + esc(x.tenThietBi) + '</td><td>' + esc(x.cauHinh) + '</td><td>' + esc(x.tinhTrang) + '</td></tr>';
+    }).join('') + '</tbody></table></div></div><div class="md-f"><button class="btn" data-close>Hủy</button><button class="btn pri" id="inv-ok">Thêm vào phiếu</button></div>';
+  var m = openModal(h, 'm');
+  $('#inv-q', m).addEventListener('input', function (e) {
+    var q = e.target.value.trim().toLowerCase();
+    $$('#inv-b tr', m).forEach(function (tr) { tr.hidden = q && tr.getAttribute('data-s').indexOf(q) < 0; });
+  });
+  $('#inv-ok', m).addEventListener('click', function () {
+    var picked = $$('#inv-b input:checked', m).map(function (x) { return list[+x.value]; });
+    closeModal(m); if (picked.length) done(picked);
+  });
+}
+
+/** Ngày hôm nay dạng yyyy-MM-dd theo giờ máy (dùng làm ngày nhỏ nhất của ô chọn ngày) */
+function todayStr() {
+  var t = new Date(), z = function (n) { return (n < 10 ? '0' : '') + n; };
+  return t.getFullYear() + '-' + z(t.getMonth() + 1) + '-' + z(t.getDate());
+}
+
+/** Vẽ danh sách tệp đã tải lên vào phần tử el (có nút × để bỏ). arr = mảng tệp; again = hàm vẽ lại sau khi bỏ. */
+function fileChips(el, arr, again) {
+  if (!el) return;
+  el.innerHTML = arr.map(function (f, i) {
+    return '<span class="fl"><a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a><button type="button" data-rm="' + i + '" aria-label="Bỏ tệp ' + esc(f.name) + '">×</button></span>';
+  }).join('');
+  $$('[data-rm]', el).forEach(function (b) {
+    b.addEventListener('click', function () { arr.splice(+b.getAttribute('data-rm'), 1); again(); });
+  });
+}
+
+/** Danh sách tệp đính kèm của form lập phiếu */
+function fileList() { fileChips($('#flist'), S.form.files, fileList); }
+
+/** Đọc từng tệp, gửi lên Drive qua máy chủ (api_upload), thêm kết quả { name, url } vào mảng arr rồi gọi again() */
+function uploadFiles(files, arr, again) {
+  return files.reduce(function (chain, f) {
+    return chain.then(function () {
+      if (arr.length >= 8) { toast('Tối đa 8 tệp.', true); return; }
+      if (f.size > 25 * 1024 * 1024) { toast(f.name + ': vượt quá 25 MB.', true); return; }
+      return new Promise(function (res, rej) {
+        var fr = new FileReader();
+        fr.onload = function () { res(String(fr.result).split(',')[1] || ''); };
+        fr.onerror = function () { rej(new Error('Không đọc được tệp ' + f.name)); };
+        fr.readAsDataURL(f);
+      }).then(function (b64) {
+        return call('api_upload', S.actAs, { name: f.name, mime: f.type, data: b64 });
+      }).then(function (r) { arr.push(r); again(); })
+        .catch(function (err) { fail(err); });
+    });
+  }, Promise.resolve());
+}
+
+/** Form lập phiếu: khi chọn tệp */
+function onFiles(e) {
+  var files = [].slice.call(e.target.files || []);
+  e.target.value = '';
+  uploadFiles(files, S.form.files, fileList);
+}
+</script>

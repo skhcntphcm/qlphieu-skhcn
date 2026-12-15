@@ -1,0 +1,468 @@
+<script>
+/* ============================================================================
+   JsLoi.html  –  PHẦN LÕI CỦA MÀN HÌNH
+   ----------------------------------------------------------------------------
+   TỆP NÀY LÀM GÌ?
+   - Giữ "bộ nhớ" của màn hình (biến S): dữ liệu khởi tạo, bộ lọc đang chọn…
+   - Các hàm tiện ích: định dạng ngày/tiền, báo lỗi (toast), hộp thoại (openModal).
+   - Hàm call(): cách DUY NHẤT để màn hình hỏi máy chủ (Apps Script). Ví dụ:
+         call('api_list', S.actAs).then(function (danhSach) { ... });
+     'api_list' là tên hàm trong Api.gs.
+   - Vẽ khung trang: thanh trên (logo + tên + người dùng), MENU TRÁI, ô TÌM NHANH.
+   - Chuyển màn hình: go('list'), go('stats'), …
+
+   MUỐN SỬA GÌ?
+   - Thêm/bớt mục MENU: sửa hàm menuItems() bên dưới.
+   - Đổi chữ "Quản lý đề nghị…" ở thanh trên: sửa trong hàm renderShell().
+   - Logo: không sửa ở đây. Dán đường dẫn ảnh logo vào sheet CauHinh, dòng LOGO_URL (chỉ nhận https://).
+   - Cách đọc code: hàm là khối "function ten() { ... }". Dòng bắt đầu bằng hai dấu gạch chéo, hoặc nằm giữa cặp dấu gạch-sao, là ghi chú; máy bỏ qua.
+   ============================================================================ */
+
+/* ---------- BỘ NHỚ CỦA MÀN HÌNH ---------- */
+var S = {
+  d: null,            // dữ liệu khởi tạo từ máy chủ (người dùng, danh mục, trạng thái, cấu hình…)
+  token: '',          // mã phiên đăng nhập (do máy chủ cấp sau khi nhập đúng tên đăng nhập + mật khẩu)
+  actAs: '',          // tên đăng nhập đang "thử vai" (chỉ Quản trị mới dùng)
+  view: 'list',       // màn hình đang mở: list | create | stats | devices | report | help | admin
+  list: [],           // danh sách phiếu người dùng được xem
+  // Bộ lọc danh sách phiếu. Để trống = không lọc.
+  //   chip: nhóm nhanh (ALL, ACT = chờ tôi, OWN = của tôi, NHAP, CHO, TH, HT, KH)
+  //   tt = mã trạng thái (nhiều mã cách nhau dấu phẩy) | tu / den = khoảng ngày tạo | loai = loại đề nghị | nhom = nhóm tài sản | bp = bộ phận | ym = tháng "2026-03" | ql = 'quaHan' hoặc 'sap'
+  filter: { chip: 'ALL', q: '', phong: '', tt: '', loai: '', nhom: '', bp: '', ym: '', ql: '', tu: '', den: '' },
+  form: { files: [] },        // tệp đính kèm đang chọn khi lập phiếu
+  rep: { last: null, params: null }   // báo cáo gần nhất
+};
+
+function newFilter() { return { chip: 'ALL', q: '', phong: '', tt: '', loai: '', nhom: '', bp: '', ym: '', ql: '', tu: '', den: '' }; }
+
+/* ---------- TIỆN ÍCH ---------- */
+function $(s, r) { return (r || document).querySelector(s); }
+function $$(s, r) { return [].slice.call((r || document).querySelectorAll(s)); }
+
+/** Chống chèn mã độc: mọi chữ lấy từ dữ liệu đều phải qua esc() trước khi đưa vào trang. ĐỪNG BỎ. */
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+function money(n) { return n === '' || n === null || n === undefined ? '' : Number(n).toLocaleString('vi-VN'); }
+function fDate(s) { var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[3] + '/' + m[2] + '/' + m[1] : (s || ''); }
+function fDT(s) {
+  var m = String(s || '').match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+  return m ? m[3] + '/' + m[2] + '/' + m[1] + ' ' + m[4] + ':' + m[5] : fDate(s);
+}
+function todayStr() {
+  var d = new Date(), z = function (n) { return (n < 10 ? '0' : '') + n; };
+  return d.getFullYear() + '-' + z(d.getMonth() + 1) + '-' + z(d.getDate());
+}
+function stLabel(k) { return S.d.statuses[k] ? S.d.statuses[k].label : k; }
+
+/** Nhãn trạng thái có màu. Màu theo "tone" khai báo trong Config.gs (STATUS). */
+function badge(k) {
+  var s = S.d.statuses[k] || { label: k, tone: 'gray' };
+  return '<span class="badge t-' + s.tone + '">' + esc(s.label) + '</span>';
+}
+function prio(v) { return v ? '<span class="' + (/Khẩn/.test(v) ? 'pr-Khẩn' : '') + '">' + esc(v) + '</span>' : ''; }
+
+/* ---------- Vòng quay chờ ---------- */
+var busyN = 0;
+function busy(on) {
+  busyN += on ? 1 : -1;
+  if (busyN < 0) busyN = 0;
+  $('#busy').hidden = busyN === 0;
+}
+
+/* ---------- Thông báo nhỏ góc dưới ---------- */
+function toast(msg, bad) {
+  var t = document.createElement('div');
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.textContent = msg;
+  $('#toast-root').appendChild(t);
+  setTimeout(function () { t.remove(); }, bad ? 7000 : 3500);
+}
+
+/**
+ * GỌI MÁY CHỦ. call('tên_hàm_trong_Api.gs', tham số 1, tham số 2, …)
+ * Trả về Promise: .then(kết quả) khi thành công, .catch(lỗi) khi máy chủ báo lỗi.
+ */
+function call(fn) {
+  var args = [].slice.call(arguments, 1);
+  // Mọi hàm api_… (trừ api_login) nhận tham số đầu là "mã-phiên|tên-thử-vai": gắn mã phiên vào đó (xem currentUser_ trong Workflow.gs)
+  if (fn !== 'api_login') args[0] = (S.token || '') + '|' + (args[0] || '');
+  busy(true);
+  return new Promise(function (res, rej) {
+    var r = google.script.run
+      .withSuccessHandler(function (x) {
+        busy(false);
+        if (x && x.ok === false) {
+          var e = new Error(x.error || 'Lỗi không xác định'); e.code = x.code; e.email = x.email;
+          // Phiên hết hạn giữa chừng: quay về màn hình đăng nhập
+          if (e.code === 'NO_SESSION' && fn !== 'api_logout') showLogin('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+          rej(e);
+        }
+        else res(x ? x.data : null);
+      })
+      .withFailureHandler(function (e) { busy(false); rej(new Error(e && e.message ? e.message : String(e))); });
+    r[fn].apply(r, args);
+  });
+}
+function fail(e) { toast(e && e.message ? e.message : String(e), true); }
+
+/* ---------- Lưu lựa chọn giao diện riêng từng người (vd kiểu biểu đồ) ---------- */
+function getPref(key, def) { var v = S.d && S.d.prefs ? S.d.prefs[key] : undefined; return v === undefined || v === '' ? def : v; }
+function setPref(key, val) {
+  if (!S.d.prefs) S.d.prefs = {};
+  S.d.prefs[key] = val;
+  call('api_pref', S.actAs, key, val).catch(function () { /* không quan trọng nếu lưu lỗi */ });
+}
+
+/* ---------- Hộp thoại ---------- */
+/** openModal(html, cỡ): cỡ 's' = nhỏ, 'm' = vừa, bỏ trống = rộng. Trả về phần tử hộp thoại. */
+function openModal(html, size) {
+  var root = $('#modal-root');
+  var wrap = document.createElement('div');
+  wrap.className = 'mb';
+  if (size === true) size = 's';       // cách gọi cũ: true = nhỏ
+  if (size === 's') wrap.className = 'mb mb-s';   // hộp thoại nhỏ: trên điện thoại hiện giữa màn hình, không phủ kín
+  wrap.innerHTML = '<div class="md' + (size ? ' ' + size : '') + '" role="dialog" aria-modal="true">' + html + '</div>';
+  wrap.addEventListener('mousedown', function (e) { if (e.target === wrap && size !== 's') closeModal(wrap); });
+  root.appendChild(wrap);
+  wrap.addEventListener('click', function (e) {
+    if (e.target.closest('[data-close]')) closeModal(wrap);
+  });
+  var first = $('input:not([type=hidden]):not([disabled]), select, textarea', wrap);
+  if (first) first.focus();
+  return wrap;
+}
+function closeModal(el) {
+  if (el) el.remove(); else { var all = $$('#modal-root .mb'); if (all.length) all[all.length - 1].remove(); }
+}
+document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+
+/* ---------- BẢNG → THẺ TRÊN ĐIỆN THOẠI ----------
+   Mọi bảng (table.tbl) được gắn nhãn cột vào từng ô (thuộc tính data-l) để CSS (Css.html, phần điện thoại) có thể
+   hiển thị mỗi dòng như một "thẻ" dọc: "Nhãn cột: giá trị". Trên máy tính bảng vẫn hiện như bảng bình thường.
+   Bảng nào muốn luôn giữ dạng bảng (cuộn ngang) thì đặt trong thẻ có class "keep". */
+function cardify() {
+  $$('table.tbl:not([data-cards])').forEach(function (t) {
+    t.setAttribute('data-cards', '1');
+    if (t.closest('.keep')) return;
+    var ths = $$('thead th', t).map(function (th) { return th.textContent.trim(); });
+    if (!ths.length) return;
+    $$('tbody tr', t).forEach(function (tr) {
+      var tds = [].slice.call(tr.children);
+      if (tds.length !== ths.length) return;                 // dòng gộp ô / dòng đặc biệt: giữ nguyên
+      tds.forEach(function (td, i) {
+        td.setAttribute('data-l', ths[i]);
+        if (td.childNodes.length > 1) {                        // gom nội dung nhiều phần vào một khối để không bị chia cột
+          var w = document.createElement('div'); w.className = 'cv';
+          while (td.firstChild) w.appendChild(td.firstChild);
+          td.appendChild(w);
+        }
+      });
+      tr.classList.add('cardrow');
+    });
+    t.classList.add('cards');
+  });
+}
+(function () {
+  var pending = false;
+  new MutationObserver(function () {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(function () { pending = false; cardify(); });
+  }).observe(document.body, { childList: true, subtree: true });
+})();
+
+/* ---------- Biểu tượng nhỏ cho menu (hình vẽ đơn giản, không cần tải ngoài) ---------- */
+var ICONS = {
+  list:    '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  create:  '<path d="M12 5v14M5 12h14"/>',
+  stats:   '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  devices: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  report:  '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 13h6M9 17h6"/>',
+  help:    '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/>',
+  admin:   '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+  search:  '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  spark:   '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
+  menu:    '<path d="M4 6h16M4 12h16M4 18h16"/>'
+};
+function ico(n) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[n] || '') + '</svg>'; }
+
+/* ============================================================================
+   KHỞI ĐỘNG
+   ============================================================================ */
+/** Logo: ưu tiên đường dẫn https trong CauHinh (LOGO_URL); chưa có thì dùng logo Sở nhúng sẵn (LogoData.html); lỗi ảnh thì hiện chữ LOGO */
+function logoHtml(url) {
+  var src = url || (typeof LOGO_DATA === 'string' ? LOGO_DATA : '');
+  return src ? '<img src="' + esc(src) + '" alt="Logo Sở Khoa học và Công nghệ" onerror="this.parentNode.innerHTML=\'<span class=ph>LOGO</span>\'">' : '<span class="ph">LOGO</span>';
+}
+
+/** Lưu / đọc mã phiên trong bộ nhớ của tab trình duyệt (đóng tab là phải đăng nhập lại). Nếu trình duyệt chặn thì chỉ giữ trong trang. */
+function saveToken(t) { S.token = t || ''; try { if (t) sessionStorage.setItem('qlp.tok', t); else sessionStorage.removeItem('qlp.tok'); } catch (e) { /* không sao */ } }
+function loadToken() { try { return sessionStorage.getItem('qlp.tok') || ''; } catch (e) { return ''; } }
+
+function init() {
+  if (!S.token) S.token = loadToken();
+  if (!S.token) { showLogin(''); return Promise.resolve(); }
+  return call('api_init', S.actAs).then(function (d) {
+    var first = !S.d;
+    S.d = d;
+    S.form.files = [];
+    // Lần đầu mở: người chỉ là "Người đề nghị" vào thẳng danh sách; người có vai trò khác vào Thống kê
+    if (first) S.view = (d.user.roles.length === 1 && d.user.roles[0] === 'CANBO') ? 'list' : 'stats';
+    renderShell();
+    return loadList();
+  }).catch(function (e) {
+    if (e.code === 'NO_SESSION') return;                       // call() đã đưa về màn hình đăng nhập
+    if (e.code === 'MUST_CHANGE_PW') { showChangePw(true); return; }
+    $('#app').innerHTML = '<div class="noacc card"><h2>Không tải được ứng dụng</h2><p class="err">' + esc(e.message) + '</p>' +
+      '<p><button class="btn" id="relogin">Đăng nhập lại</button></p></div>';
+    $('#relogin').addEventListener('click', function () { showLogin(''); });
+  });
+}
+
+/* ============================================================================
+   ĐĂNG NHẬP / ĐỔI MẬT KHẨU / ĐĂNG XUẤT
+   ============================================================================ */
+
+/** Xóa mọi dữ liệu của phiên khỏi màn hình (không gọi máy chủ) */
+function logoutLocal() {
+  saveToken('');
+  S.d = null; S.actAs = ''; S.list = []; S.view = 'list'; S.filter = newFilter();
+  $$('#modal-root .mb').forEach(function (m) { m.parentNode.removeChild(m); });
+}
+
+/** Màn hình đăng nhập. msg = thông báo (vd "phiên hết hạn"). */
+function showLogin(msg) {
+  logoutLocal();
+  $('#app').innerHTML = '<div class="login-wrap"><form class="card login" id="lf" autocomplete="on">' +
+    '<div class="login-logo">' + logoHtml('') + '</div><h2>Đăng nhập</h2><p class="hint" style="margin-top:0">Quản lý đề nghị sửa chữa, thay thế, trang bị thiết bị</p>' +
+    '<div id="lerr">' + (msg ? '<div class="err">' + esc(msg) + '</div>' : '') + '</div>' +
+    '<div class="fg"><label class="l" for="l-user">Tên đăng nhập</label><input type="text" id="l-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="60" placeholder="vd nttoan.skhcn"></div>' +
+    '<div class="fg"><label class="l" for="l-pass">Mật khẩu</label><input type="password" id="l-pass" name="password" autocomplete="current-password" maxlength="100"></div>' +
+    '<button class="btn pri" id="l-go" type="submit" style="width:100%">Đăng nhập</button>' +
+    '<p class="hint">Quên mật khẩu? Liên hệ quản trị viên để được cấp lại.</p></form></div>';
+  $('#l-user').focus();
+  $('#lf').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var u = $('#l-user').value.trim(), p = $('#l-pass').value;
+    if (!u || !p) { $('#lerr').innerHTML = '<div class="err">Vui lòng nhập tên đăng nhập và mật khẩu.</div>'; return; }
+    $('#l-go').disabled = true;
+    call('api_login', u, p).then(function (r) {
+      $('#l-pass').value = '';
+      saveToken(r.token);
+      if (r.doiMK) showChangePw(true); else init();
+    }).catch(function (err) {
+      $('#l-go').disabled = false; $('#l-pass').value = '';
+      $('#lerr').innerHTML = '<div class="err">' + esc(err.message) + '</div>';
+    });
+  });
+}
+
+/** Đổi mật khẩu. forced = true: bắt buộc (vừa nhận mật khẩu tạm), không đóng được. */
+function showChangePw(forced) {
+  var html = '<div class="' + (forced ? 'login-wrap' : '') + '"><form class="card login" id="pf" autocomplete="off"' + (forced ? '' : ' style="box-shadow:none;border:0;padding:0"') + '>' +
+    '<h2>' + (forced ? 'Đổi mật khẩu lần đầu' : 'Đổi mật khẩu') + '</h2>' +
+    (forced ? '<p class="hint" style="margin-top:0">Bạn đang dùng mật khẩu tạm do quản trị cấp. Hãy đặt mật khẩu của riêng bạn để tiếp tục.</p>' : '') +
+    '<div id="perr"></div>' +
+    '<div class="fg"><label class="l" for="p-old">Mật khẩu hiện tại</label><input type="password" id="p-old" autocomplete="current-password" maxlength="100"></div>' +
+    '<div class="fg"><label class="l" for="p-new">Mật khẩu mới</label><input type="password" id="p-new" autocomplete="new-password" maxlength="100"></div>' +
+    '<div class="fg"><label class="l" for="p-new2">Nhập lại mật khẩu mới</label><input type="password" id="p-new2" autocomplete="new-password" maxlength="100">' +
+    '<div class="hint">Tối thiểu 8 ký tự, có cả chữ và số, không trùng tên đăng nhập.</div></div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end">' + (forced ? '<button class="btn" type="button" id="p-out">Đăng xuất</button>' : '<button class="btn" type="button" data-close>Hủy</button>') +
+    '<button class="btn pri" type="submit" id="p-go">Đổi mật khẩu</button></div></form></div>';
+  var host, m = null;
+  if (forced) { $('#app').innerHTML = html; host = $('#app'); }
+  else { m = openModal('<div class="md-b">' + html + '</div>', 's'); host = m; }
+  $('#p-old', host).focus();
+  if (forced) $('#p-out').addEventListener('click', doLogout);
+  $('#pf', host).addEventListener('submit', function (e) {
+    e.preventDefault();
+    var o = $('#p-old', host).value, n = $('#p-new', host).value, n2 = $('#p-new2', host).value, box = $('#perr', host);
+    if (!o || !n) { box.innerHTML = '<div class="err">Vui lòng nhập đủ các ô.</div>'; return; }
+    if (n !== n2) { box.innerHTML = '<div class="err">Hai lần nhập mật khẩu mới không khớp.</div>'; return; }
+    $('#p-go', host).disabled = true;
+    call('api_changePw', S.actAs, o, n).then(function (r) {
+      saveToken(r.token);
+      if (m) closeModal(m);
+      toast('Đã đổi mật khẩu.');
+      return init();
+    }).catch(function (err) { $('#p-go', host).disabled = false; box.innerHTML = '<div class="err">' + esc(err.message) + '</div>'; });
+  });
+}
+
+/** Đăng xuất: hủy phiên trên máy chủ rồi về màn hình đăng nhập */
+function doLogout() {
+  var done = function () { showLogin(''); };
+  call('api_logout', '').then(done, done);
+}
+
+/** Tải danh sách phiếu từ máy chủ rồi vẽ lại nếu đang ở màn hình danh sách */
+function loadList() {
+  return call('api_list', S.actAs).then(function (rows) {
+    S.list = rows || [];
+    updateMenuBadge();
+    if (S.view === 'list') viewList();
+  }).catch(fail);
+}
+
+/** Người này có vai trò quản lý (Văn phòng / Quản trị) – được lập phiếu thay phòng khác */
+function isPriv() { var r = S.d.user.roles; return r.indexOf('VANPHONG') >= 0 || r.indexOf('ADMIN') >= 0; }
+
+/* ============================================================================
+   KHUNG TRANG: thanh trên + menu trái
+   ============================================================================ */
+
+/** Danh sách mục menu: [mã màn hình, chữ hiển thị, biểu tượng]. Muốn thêm/bớt mục: sửa tại đây. */
+function menuItems() {
+  var c = S.d.caps || {};
+  var m = [['list', 'Danh sách phiếu', 'list'], ['create', 'Lập phiếu mới', 'create'], ['stats', 'Thống kê', 'stats']];
+  if (c.thietBi) m.push(['devices', 'Thiết bị', 'devices']);
+  if (typeof aiOn === 'function' && aiOn()) m.push(['ai', 'Trợ lý AI', 'spark']);
+  m.push(['report', 'Báo cáo', 'report'], ['help', 'Quy trình', 'help']);
+  if (c.quanTri) m.push(['admin', 'Quản trị', 'admin']);
+  return m;
+}
+
+function renderShell() {
+  var d = S.d, u = d.user;
+  var roles = u.roles.map(function (r) { return '<span class="role">' + esc(d.roleLabels[r] || r) + '</span>'; }).join('');
+  // Ô "Thử vai" của quản trị: có hai bản (thanh trên cho máy tính, menu kéo cho điện thoại) nên nhận mã id khác nhau
+  var actasSel = function (id) {
+    if (!d.isAdmin) return '';
+    return '<label class="sm">Thử vai: <select id="' + id + '" class="actas-sel" aria-label="Xem với tư cách người dùng">' +
+      '<option value="">— Chính tôi —</option>' +
+      d.users.filter(function (x) { return x.email !== d.realEmail; }).map(function (x) {
+        return '<option value="' + esc(x.email) + '"' + (S.actAs === x.email ? ' selected' : '') + '>' +
+          esc(x.ten + ' · ' + x.roles.map(function (r) { return d.roleLabels[r] || r; }).join(', ')) + '</option>';
+      }).join('') + '</select></label>';
+  };
+  var sw = actasSel('actas');
+  // Thanh điều hướng dưới đáy (chỉ hiện trên điện thoại): 3 mục dùng nhiều nhất + "Thêm" mở menu đầy đủ
+  var bnav = [['list', 'Phiếu', 'list'], ['create', 'Lập phiếu', 'create'], ['stats', 'Thống kê', 'stats']].map(function (t) {
+    return '<button class="bn" data-bn="' + t[0] + '"' + (S.view === t[0] ? ' aria-current="page"' : '') + '>' + ico(t[2]) + '<span>' + t[1] + '</span>' +
+      (t[0] === 'list' ? '<i class="n" id="bnn" hidden></i>' : '') + '</button>';
+  }).join('') + '<button class="bn" id="bn-more" aria-label="Mở menu đầy đủ">' + ico('menu') + '<span>Thêm</span></button>';
+  // Logo: nếu CauHinh có LOGO_URL thì hiện ảnh, chưa có thì hiện ô chữ giữ chỗ "LOGO"
+  var logo = logoHtml(d.config.logoUrl);
+  var collapsed = false;
+  try { collapsed = localStorage.getItem('qlp.side') === '1'; } catch (e) { /* không sao */ }
+  $('#app').innerHTML =
+    (u.actingAs ? '<div class="actasbar">Đang xem với tư cách <b>' + esc(u.ten) + '</b> (chế độ thử vai của quản trị viên). Mọi thao tác được ghi nhật ký là do tài khoản ' + esc(d.realEmail) + ' thực hiện thay.</div>' : '') +
+    '<div class="shell' + (collapsed ? ' collapsed' : '') + '" id="shell">' +
+    '<header class="top"><button class="burger" id="burger" aria-label="Mở / thu gọn menu">☰</button>' +
+    '<div class="brand"><div class="logo">' + logo + '</div><div><small>' + esc(d.config.tenCoQuan) + '</small><b><span class="long">Quản lý đề nghị sửa chữa, thay thế, trang bị thiết bị</span><span class="short">Quản lý đề nghị thiết bị</span></b></div></div>' +
+    '<div class="who"><span><b>' + esc(u.ten) + '</b>' + (u.phong ? ' · ' + esc(u.phong) : '') + '</span>' + roles + sw +
+    '<button class="btn sm" id="rf-btn" title="Tải lại dữ liệu mới nhất từ hệ thống">⟳ Làm mới</button><button class="btn sm" id="pw-btn" title="Đổi mật khẩu">Đổi mật khẩu</button><button class="btn sm" id="out-btn" title="Đăng xuất">Đăng xuất</button></div></header>' +
+    '<div class="scrim" id="scrim"></div>' +
+    '<aside class="side" id="side">' +
+    // Khối người dùng trong menu kéo (điện thoại): tên, vai trò, thử vai, đổi mật khẩu, đăng xuất
+    '<div class="side-user only-m"><b>' + esc(u.ten) + '</b><small>' + (u.phong ? esc(u.phong) + ' · ' : '') + esc(u.roles.map(function (r) { return d.roleLabels[r] || r; }).join(', ')) + '</small>' +
+    actasSel('actas2') + '<div class="sbtns"><button class="btn" id="rf-btn2">⟳ Làm mới</button><button class="btn" id="pw-btn2">Đổi mật khẩu</button><button class="btn" id="out-btn2">Đăng xuất</button></div></div>' +
+    '<div class="qs">' + ico('search') + '<input type="search" id="qs" placeholder="Tìm mã phiếu, tên thiết bị…" aria-label="Tìm nhanh phiếu" value="' + esc(S.filter.q) + '"></div>' +
+    '<nav class="menu" aria-label="Menu chính">' +
+    menuItems().map(function (t) {
+      return '<button class="mi" data-go="' + t[0] + '" title="' + esc(t[1]) + '"' + (S.view === t[0] ? ' aria-current="page"' : '') + '>' + ico(t[2]) +
+        '<span class="t">' + esc(t[1]) + '</span>' + (t[0] === 'list' ? '<span class="n" id="mnn" hidden></span>' : '') + '</button>';
+    }).join('') + '</nav></aside>' +
+    '<main id="view"></main>' +
+    '<nav class="bnav only-m" aria-label="Điều hướng nhanh">' + bnav + '</nav></div>';
+
+  // Thanh dưới đáy (điện thoại)
+  $$('.bn[data-bn]').forEach(function (b) { b.addEventListener('click', function () {
+    var v = b.getAttribute('data-bn');
+    if (v === 'list' && S.view !== 'list') S.filter = Object.assign(newFilter(), { q: S.filter.q });
+    go(v); closeMobileMenu();
+  }); });
+  $('#bn-more').addEventListener('click', function () { $('#shell').classList.toggle('menu-open'); });
+  $('#scrim').addEventListener('click', closeMobileMenu);
+  $$('.mi').forEach(function (b) { b.addEventListener('click', function () {
+      var v = b.getAttribute('data-go');
+      // Bấm "Danh sách phiếu" trên menu: bỏ các bộ lọc đặc biệt còn sót từ Thống kê (giữ lại ô tìm nhanh)
+      if (v === 'list' && S.view !== 'list') S.filter = Object.assign(newFilter(), { q: S.filter.q });
+      go(v); closeMobileMenu();
+    }); });
+  $('#burger').addEventListener('click', function () {
+    var sh = $('#shell');
+    if (window.innerWidth <= 900) sh.classList.toggle('menu-open');
+    else { sh.classList.toggle('collapsed'); try { localStorage.setItem('qlp.side', sh.classList.contains('collapsed') ? '1' : '0'); } catch (e) { /* không sao */ } }
+  });
+  // Tìm nhanh: gõ là lọc danh sách phiếu theo mã / tên thiết bị / người đề nghị
+  $('#qs').addEventListener('input', function (e) {
+    if (S.view === 'list') { S.filter.q = e.target.value; var q = $('#q'); if (q) q.value = S.filter.q; listTable(); }
+    else { S.filter = Object.assign(newFilter(), { q: e.target.value }); go('list'); }
+  });
+  ['#rf-btn', '#rf-btn2'].forEach(function (id) { $(id).addEventListener('click', function () { closeMobileMenu(); refreshAll(); }); });
+  ['#pw-btn', '#pw-btn2'].forEach(function (id) { $(id).addEventListener('click', function () { closeMobileMenu(); showChangePw(false); }); });
+  ['#out-btn', '#out-btn2'].forEach(function (id) { $(id).addEventListener('click', doLogout); });
+  $$('.actas-sel').forEach(function (sel) {
+    sel.addEventListener('change', function () { S.actAs = sel.value; S.view = 'list'; S.filter = newFilter(); init(); });
+  });
+  showView();
+}
+function closeMobileMenu() { var sh = $('#shell'); if (sh) sh.classList.remove('menu-open'); }
+
+/** Số phiếu đang chờ tôi xử lý, hiện trên menu "Danh sách phiếu" */
+function updateMenuBadge() {
+  var n = S.list.filter(function (x) { return x.canAct; }).length;
+  ['#mnn', '#bnn'].forEach(function (id) { var el = $(id); if (el) { el.textContent = n; el.hidden = !n; } });
+}
+
+/**
+ * NÚT "LÀM MỚI": tải lại dữ liệu mới nhất từ hệ thống (phiếu người khác vừa gửi / duyệt…), KHÔNG đăng xuất, giữ bộ lọc.
+ *  - Danh sách phiếu, số "chờ tôi xử lý", cấu hình / danh mục: luôn tải lại.
+ *  - Đang xem Thống kê / Thiết bị: vẽ lại màn hình đó. Đang mở chi tiết phiếu: tải lại phiếu đó.
+ *  - Đang soạn phiếu (Lập phiếu mới): chỉ tải danh sách nền, KHÔNG vẽ lại để không mất nội dung đang nhập.
+ */
+var refreshing = false;
+function refreshAll() {
+  if (refreshing || !S.d) return Promise.resolve();
+  refreshing = true;
+  var mods = $$('#modal-root .mb'), top = mods.length ? mods[mods.length - 1] : null;
+  var ma = top ? top.getAttribute('data-ma') : '';
+  var view = S.view;
+  return call('api_init', S.actAs).then(function (d) {
+    S.d = d;                                                    // cấu hình / danh mục mới; không vẽ lại khung trang
+    return call('api_list', S.actAs);
+  }).then(function (rows) {
+    S.list = rows || [];
+    updateMenuBadge();
+    if (view === 'list') viewList();
+    else if (view === 'stats') viewStats();
+    else if (view === 'devices') viewDevices();
+    if (ma) return call('api_get', S.actAs, ma).then(function (r) { closeModal(top); showDetail(r); });
+  }).then(function () {
+    toast(view === 'create' ? 'Đã làm mới danh sách. Phiếu đang soạn được giữ nguyên.' : 'Đã cập nhật dữ liệu mới nhất.');
+  }).catch(function (e) {
+    if (e && e.code === 'NO_SESSION') return;
+    fail(e);
+  }).then(function () { refreshing = false; });
+}
+
+/** Chuyển sang một màn hình. arg = dữ liệu kèm theo (vd phiếu cần sửa). */
+function go(v, arg) {
+  S.view = v;
+  $$('.mi').forEach(function (b) {
+    if (b.getAttribute('data-go') === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  $$('.bn[data-bn]').forEach(function (b) {
+    if (b.getAttribute('data-bn') === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  showView(arg);
+  window.scrollTo(0, 0);
+}
+
+/** Bảng ghi nhớ: tên màn hình -> hàm vẽ màn hình đó (nằm ở các tệp Js… tương ứng) */
+function showView(arg) {
+  var f = { list: viewList, create: viewCreate, stats: viewStats, devices: viewDevices, report: viewReport, help: viewHelp, admin: viewAdmin, ai: viewAi }[S.view] || viewList;
+  f(arg);
+}
+
+/** Mở danh sách phiếu với một bộ lọc cho sẵn (dùng khi bấm vào ô số liệu / biểu đồ ở Thống kê) */
+function goList(f) {
+  S.filter = Object.assign(newFilter(), f || {});
+  var q = $('#qs'); if (q) q.value = S.filter.q;
+  go('list');
+}
+</script>

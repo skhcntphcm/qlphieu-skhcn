@@ -1,0 +1,68 @@
+<script>
+/* ============================================================================
+   JsAlerts.html  –  QUẢN TRỊ › CẢNH BÁO EMAIL
+   ----------------------------------------------------------------------------
+   Máy chủ: Alerts.gs.  Màn hình: bật/tắt, giờ gửi, ngưỡng tồn đọng / giá trị, mức ưu tiên báo ngay,
+   email bổ sung theo bộ phận, cài/gỡ lịch gửi, xem trước (không gửi), gửi thử cho chính quản trị, gửi ngay.
+   ============================================================================ */
+function adAlert() {
+  call('api_adminAlertGet', S.actAs).then(function (s) {
+    var c = s.cfg, hours = '';
+    for (var h = 0; h < 24; h++) hours += '<option value="' + h + '"' + (h === c.gio ? ' selected' : '') + '>' + (h < 10 ? '0' : '') + h + ':00</option>';
+    var groups = s.nhom.map(function (n, i) {
+      return '<div class="fg"><label class="l" for="al-g' + i + '">' + esc(n.ten) + '</label>' +
+        '<div class="hint">Tự động: ' + n.tuDong + ' người nhận (người có vai trò phù hợp và đã điền “Email nhận thông báo”).</div>' +
+        '<textarea id="al-g' + i + '" data-key="' + esc(n.key) + '" rows="2" placeholder="Email bổ sung (mỗi dòng một email)">' + esc(n.emailThem) + '</textarea></div>';
+    }).join('');
+    var uu = s.mucUuTien.map(function (m) {
+      return '<label class="cb"><input type="checkbox" name="al-uu" value="' + esc(m) + '"' + (c.uuTien.indexOf(m) >= 0 ? ' checked' : '') + '> ' + esc(m) + '</label>';
+    }).join('');
+    $('#ad-body').innerHTML = '<div class="card"><h3>Cảnh báo qua email</h3><div id="alerr"></div>' +
+      '<dl class="kv"><dt>Trạng thái</dt><dd>' + (c.bat ? '<b style="color:var(--green-d)">Đang bật</b>' : '<b>Đang tắt</b>') + '</dd>' +
+      '<dt>Lịch gửi hằng ngày</dt><dd>' + (s.lich.daCai ? 'Đã cài (khoảng ' + s.lich.gio + ' giờ)' : '<b style="color:var(--red)">Chưa cài</b> – bấm “Cài lịch” bên dưới') + '</dd>' +
+      '<dt>Hạn mức email còn lại hôm nay</dt><dd>' + (s.hanMucEmail >= 0 ? s.hanMucEmail : 'Không xác định') + '</dd></dl>' +
+      '<div class="fg"><label class="cb"><input type="checkbox" id="al-bat"' + (c.bat ? ' checked' : '') + '> <b>Bật email cảnh báo</b></label></div>' +
+      '<div class="fg"><label class="l" for="al-gio">Giờ gửi bản tổng hợp mỗi sáng</label><select id="al-gio">' + hours + '</select>' +
+      '<div class="hint">Gồm phiếu quá hạn, sắp đến hạn và tồn đọng. Mỗi bộ phận chỉ nhận phiếu của mình; Chánh / Phó Chánh Văn phòng nhận bản toàn Sở. Không có phiếu cần chú ý thì không gửi.</div></div>' +
+      '<div class="fg"><label class="l" for="al-td">Tồn đọng: phiếu nằm ở một bước quá … ngày</label><input type="number" id="al-td" min="1" max="365" value="' + c.tonDong + '"></div>' +
+      '<div class="fg"><label class="cb"><input type="checkbox" id="al-ngay"' + (c.ngay ? ' checked' : '') + '> Báo NGAY khi có phiếu khẩn / giá trị lớn</label></div>' +
+      '<div class="fg"><label class="l">Mức ưu tiên được báo ngay</label>' + uu + '</div>' +
+      '<div class="fg"><label class="l" for="al-gt">Giá trị dự kiến từ … đồng thì báo ngay (0 = không báo theo giá trị)</label><input type="text" inputmode="numeric" id="al-gt" value="' + c.giaTri + '"></div>' +
+      '<div class="fg"><label class="cb"><input type="checkbox" id="al-ht"' + (c.heThong ? ' checked' : '') + '> Cảnh báo hệ thống cho quản trị (khóa tài khoản do nhập sai, khóa API AI bị từ chối)</label></div>' +
+      '<h3 style="margin-top:18px">Email bổ sung theo nhóm</h3>' +
+      '<p class="hint">Dùng khi người nhận chưa có tài khoản trong ứng dụng hoặc muốn thêm hộp thư dùng chung (vd cntt@…). “Toàn Sở” nhận bản tổng hợp tất cả phiếu.</p>' + groups +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn pri" id="al-save">Lưu cài đặt</button>' +
+      '<button class="btn" id="al-sch">' + (s.lich.daCai ? 'Gỡ lịch gửi' : 'Cài lịch gửi hằng ngày') + '</button>' +
+      '<button class="btn" id="al-prev">Xem trước (không gửi)</button><button class="btn" id="al-test">Gửi thử cho tôi</button><button class="btn" id="al-now">Gửi ngay cho mọi người nhận</button></div>' +
+      '<div id="al-out" style="margin-top:12px"></div></div>';
+    var errBox = function (e) { $('#alerr').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; window.scrollTo(0, 0); };
+    var collect = function () {
+      var em = {};
+      $$('#ad-body textarea[data-key]').forEach(function (t) { if (t.value.trim()) em[t.getAttribute('data-key')] = t.value; });
+      return { bat: $('#al-bat').checked, gio: Number($('#al-gio').value), tonDong: Number($('#al-td').value), giaTri: $('#al-gt').value, ngay: $('#al-ngay').checked, heThong: $('#al-ht').checked,
+        uuTien: $$('input[name="al-uu"]').filter(function (x) { return x.checked; }).map(function (x) { return x.value; }), emailThem: em };
+    };
+    var save = function () { $('#alerr').innerHTML = ''; return call('api_adminAlertSave', S.actAs, collect()); };
+    $('#al-save').addEventListener('click', function () { save().then(function () { toast('Đã lưu cài đặt cảnh báo.'); return adminRefresh(); }).then(adAlert).catch(errBox); });
+    $('#al-sch').addEventListener('click', function () {
+      save().then(function () { return call('api_adminAlertSchedule', S.actAs, !s.lich.daCai); })
+        .then(function () { toast(s.lich.daCai ? 'Đã gỡ lịch gửi.' : 'Đã cài lịch gửi hằng ngày.'); return adminRefresh(); }).then(adAlert).catch(errBox);
+    });
+    $('#al-prev').addEventListener('click', function () {
+      $('#al-out').innerHTML = '<div class="empty">Đang tính…</div>';
+      save().then(function () { return call('api_adminAlertPreview', S.actAs); }).then(function (r) {
+        $('#al-out').innerHTML = '<div class="okbox">Hiện có ' + r.tong + ' phiếu cần cảnh báo. Nếu gửi bây giờ sẽ có ' + r.thu.length + ' thư' + (c.bat ? '' : ' (nhưng email cảnh báo đang TẮT)') + '.</div>' +
+          r.thu.map(function (x) { return '<div class="card" style="margin-bottom:8px"><b>' + esc(x.nhom) + '</b> – ' + x.soPhieu + ' phiếu → ' + x.nguoiNhan.length + ' người nhận<br><span class="hint">' + x.nguoiNhan.map(esc).join(', ') + '</span><br><span class="hint">' + x.vi_du.map(esc).join(' · ') + '</span></div>'; }).join('') +
+          (r.boQua.length ? '<div class="err">Nhóm chưa có người nhận (cần thêm email): ' + r.boQua.map(function (x) { return esc(x.nhom) + ' (' + x.soPhieu + ' phiếu)'; }).join('; ') + '</div>' : '');
+      }).catch(errBox);
+    });
+    $('#al-test').addEventListener('click', function () {
+      save().then(function () { return call('api_adminAlertTest', S.actAs); }).then(function (r) { $('#al-out').innerHTML = '<div class="okbox">Đã gửi thư thử tới ' + esc(r.guiToi) + '.</div>'; }).catch(errBox);
+    });
+    $('#al-now').addEventListener('click', function () {
+      if (!confirm('Gửi ngay bản tổng hợp cho tất cả người nhận?')) return;
+      save().then(function () { return call('api_adminAlertSendNow', S.actAs); }).then(function (r) { $('#al-out').innerHTML = '<div class="okbox">Đã gửi ' + r.soThu + ' thư tới ' + r.soNguoi + ' người nhận.</div>'; }).catch(errBox);
+    });
+  }).catch(fail);
+}
+</script>

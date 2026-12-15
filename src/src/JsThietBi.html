@@ -1,0 +1,123 @@
+<script>
+/* ============================================================================
+   JsThietBi.html  –  MÀN HÌNH "THIẾT BỊ" (danh sách thiết bị đang sử dụng)
+   ----------------------------------------------------------------------------
+   LÀM ĐƯỢC GÌ?
+   - Xem danh sách thiết bị theo phòng (lãnh đạo phòng chỉ thấy phòng mình; Văn phòng/Quản trị thấy theo phạm vi được cấp).
+   - Lọc theo phòng, trạng thái (Đang dùng / Ngừng dùng / Đã xóa), tìm theo tên, người dùng.
+   - KIỂM KÊ: ghi kết quả (đủ đúng / sai hiện trạng / không tìm thấy…) kèm ghi chú.
+   - XEM LỊCH SỬ: các phiếu sửa chữa/thay thế liên quan và nhật ký thao tác trên thiết bị.
+   - XÓA MỀM: "Xóa" chỉ ẩn thiết bị (chuyển sang "Đã xóa"), lịch sử còn nguyên; chỉ QUẢN TRỊ mới khôi phục được.
+   - NGỪNG DÙNG / DÙNG LẠI: đánh dấu thiết bị không còn sử dụng.
+   Nhập danh sách từ file, sao lưu, khôi phục: nằm ở Quản trị (JsQuanTri.html).
+
+   Quyền thật sự được máy chủ kiểm tra (Inventory.gs). Màn hình chỉ ẩn/hiện nút cho gọn.
+   MUỐN SỬA GÌ? Đổi cột bảng: sửa hàm devTable(). Đổi các kết quả kiểm kê: sửa KIEM_KE_RESULTS trong Config.gs.
+   ============================================================================ */
+
+var DV = { phong: '', trangThai: '', q: '', rows: [] };   // bộ lọc và dữ liệu của màn hình Thiết bị
+
+function viewDevices() {
+  var cat = S.d.catalog;
+  $('#view').innerHTML =
+    '<div class="head"><h2>Thiết bị đang sử dụng</h2></div>' +
+    '<div class="card"><div class="filters">' +
+    '<input type="search" id="d-q" placeholder="Tìm theo tên thiết bị, người sử dụng…" value="' + esc(DV.q) + '" aria-label="Tìm thiết bị">' +
+    '<select id="d-ph" aria-label="Lọc theo phòng"><option value="">Tất cả phòng trong phạm vi</option>' +
+    (cat.PhongBan || []).map(function (p) { return '<option' + (DV.phong === p ? ' selected' : '') + '>' + esc(p) + '</option>'; }).join('') + '</select>' +
+    '<select id="d-tt" aria-label="Lọc theo trạng thái"><option value="">Đang dùng + Ngừng dùng</option>' +
+    ['Đang dùng', 'Ngừng dùng', 'Đã xóa', 'ALL'].map(function (k) { return '<option value="' + k + '"' + (DV.trangThai === k ? ' selected' : '') + '>' + (k === 'ALL' ? 'Tất cả (kể cả đã xóa)' : k) + '</option>'; }).join('') + '</select></div>' +
+    '<div id="d-out"><div class="empty">Đang tải…</div></div></div>';
+  var timer = null;
+  $('#d-q').addEventListener('input', function (e) { DV.q = e.target.value; clearTimeout(timer); timer = setTimeout(loadDevices, 250); });
+  $('#d-ph').addEventListener('change', function (e) { DV.phong = e.target.value; loadDevices(); });
+  $('#d-tt').addEventListener('change', function (e) { DV.trangThai = e.target.value; loadDevices(); });
+  loadDevices();
+}
+
+function loadDevices() {
+  call('api_invList', S.actAs, { phong: DV.phong, trangThai: DV.trangThai, q: DV.q }).then(function (rows) {
+    DV.rows = rows || [];
+    if (S.view === 'devices') devTable();
+  }).catch(fail);
+}
+
+/** Bảng thiết bị. Mỗi dòng có các nút theo quyền (o.coTheSua do máy chủ trả về). */
+function devTable() {
+  var rows = DV.rows, isAdm = S.d.caps && S.d.caps.quanTri, out = $('#d-out');
+  if (!rows.length) { out.innerHTML = '<div class="empty">Không có thiết bị phù hợp. Quản trị viên nhập danh sách ở mục Quản trị › Nhập thiết bị.</div>'; return; }
+  var LIM = 300, show = rows.slice(0, LIM);
+  out.innerHTML = '<div class="tw"><table class="tbl"><thead><tr><th>Phòng</th><th>Người sử dụng</th><th>Loại</th><th>Tên thiết bị / cấu hình</th><th class="num">SL</th><th>Tình trạng</th><th>Trạng thái</th><th>Kiểm kê</th><th></th></tr></thead><tbody>' +
+    show.map(function (o, i) {
+      var tone = o.trangThai === 'Đang dùng' ? 'green' : o.trangThai === 'Ngừng dùng' ? 'gray' : 'red';
+      var b = '<button class="btn sm" data-h="' + i + '">Lịch sử</button>';
+      if (o.coTheSua) {
+        if (o.trangThai !== 'Đã xóa') {
+          b += ' <button class="btn sm" data-k="' + i + '">Kiểm kê</button>' +
+            (o.trangThai === 'Đang dùng' ? ' <button class="btn sm" data-s="stop:' + i + '">Ngừng dùng</button>' : ' <button class="btn sm" data-s="use:' + i + '">Dùng lại</button>') +
+            ' <button class="btn sm danger" data-s="delete:' + i + '">Xóa</button>';
+        } else if (isAdm) {
+          b += ' <button class="btn sm ok" data-s="restore:' + i + '">Khôi phục</button>';
+        }
+      }
+      return '<tr><td>' + esc(o.phong) + '</td><td>' + esc(o.nguoiSuDung) + '</td><td>' + esc(o.loaiThietBi) + '</td><td><b>' + esc(o.tenThietBi) + '</b><div class="mut sm">' + esc(o.cauHinh) + '</div></td>' +
+        '<td class="num">' + esc(o.soLuong) + '</td><td>' + esc(o.tinhTrang) + '</td>' +
+        '<td><span class="badge t-' + tone + '">' + esc(o.trangThai) + '</span></td>' +
+        '<td>' + (o.ketQuaKiemKe ? esc(o.ketQuaKiemKe) + '<div class="mut sm">' + fDate(o.ngayKiemKe) + '</div>' : '<span class="mut">Chưa kiểm kê</span>') + '</td>' +
+        '<td class="nowrap">' + b + '</td></tr>';
+    }).join('') + '</tbody></table></div><p class="hint">' + rows.length + ' thiết bị' + (rows.length > LIM ? ' (hiển thị ' + LIM + ' đầu, hãy lọc để thu hẹp)' : '') + '.</p>';
+  $$('[data-h]', out).forEach(function (b) { b.addEventListener('click', function () { devHistory(show[+b.getAttribute('data-h')]); }); });
+  $$('[data-k]', out).forEach(function (b) { b.addEventListener('click', function () { devKiemKe(show[+b.getAttribute('data-k')]); }); });
+  $$('[data-s]', out).forEach(function (b) {
+    b.addEventListener('click', function () { var p = b.getAttribute('data-s').split(':'); devStatus(show[+p[1]], p[0]); });
+  });
+}
+
+/** Đổi trạng thái thiết bị (có hỏi lại cho thao tác xóa / ngừng dùng) */
+function devStatus(o, action) {
+  var msg = {
+    stop: 'Đánh dấu thiết bị này là “Ngừng dùng”? (Có thể “Dùng lại” sau.)',
+    use: 'Đánh dấu thiết bị này là “Đang dùng”?',
+    delete: 'Xóa thiết bị này? Thiết bị chỉ bị ẨN (xóa mềm), lịch sử sửa chữa và kết quả kiểm kê vẫn giữ. Chỉ Quản trị viên mới khôi phục được.',
+    restore: 'Khôi phục thiết bị này về trạng thái “Đang dùng”?'
+  }[action];
+  var m = openModal('<div class="md-h"><h2>' + esc(o.tenThietBi) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b"><p>' + esc(msg) + '</p><div id="derr"></div></div>' +
+    '<div class="md-f"><button class="btn" data-close>Quay lại</button><button class="btn ' + (action === 'delete' ? 'danger' : 'pri') + '" id="d-go">Xác nhận</button></div>', 's');
+  $('#d-go', m).addEventListener('click', function () {
+    call('api_invAction', S.actAs, o.khoa, action).then(function () { closeModal(m); toast('Đã cập nhật thiết bị.'); loadDevices(); })
+      .catch(function (e) { $('#derr', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/** Ghi kết quả kiểm kê */
+function devKiemKe(o) {
+  var m = openModal('<div class="md-h"><h2>Kiểm kê: ' + esc(o.tenThietBi) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+    '<p class="mut sm" style="margin-top:0">' + esc(o.phong) + (o.nguoiSuDung ? ' · ' + esc(o.nguoiSuDung) : '') + '</p><div id="derr"></div>' +
+    '<div class="fg"><label class="l" for="k-kq">Kết quả kiểm kê <span class="req">*</span></label><select id="k-kq">' + opts(S.d.kiemKe, o.ketQuaKiemKe, '— Chọn —') + '</select></div>' +
+    '<div class="fg"><label class="l" for="k-gc">Ghi chú</label><textarea id="k-gc" maxlength="500"></textarea></div></div>' +
+    '<div class="md-f"><button class="btn" data-close>Hủy</button><button class="btn ok" id="k-go">Lưu kết quả</button></div>', 's');
+  $('#k-go', m).addEventListener('click', function () {
+    var kq = $('#k-kq', m).value;
+    if (!kq) { $('#derr', m).innerHTML = '<div class="err">Chọn kết quả kiểm kê.</div>'; return; }
+    call('api_invKiemKe', S.actAs, o.khoa, kq, $('#k-gc', m).value).then(function () { closeModal(m); toast('Đã lưu kết quả kiểm kê.'); loadDevices(); })
+      .catch(function (e) { $('#derr', m).innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  });
+}
+
+/** Lịch sử: các phiếu liên quan + nhật ký thao tác trên thiết bị */
+function devHistory(o) {
+  call('api_invHistory', S.actAs, o.khoa).then(function (h) {
+    var ph = h.phieu || [], lg = h.nhatKy || [];
+    openModal('<div class="md-h"><h2>Lịch sử: ' + esc(o.tenThietBi) + '</h2><button class="x" data-close aria-label="Đóng">×</button></div><div class="md-b">' +
+      '<p class="mut sm" style="margin-top:0">' + esc(o.phong) + (o.nguoiSuDung ? ' · ' + esc(o.nguoiSuDung) : '') + '</p>' +
+      '<div class="sec"><h3>Phiếu đề nghị liên quan (' + ph.length + ')</h3>' +
+      (ph.length ? '<div class="tw"><table class="tbl"><thead><tr><th>Mã phiếu</th><th>Ngày</th><th>Loại</th><th>Tình trạng ghi nhận</th><th>Phương án</th><th>Trạng thái</th></tr></thead><tbody>' +
+        ph.map(function (x) { return '<tr class="click" data-ma="' + esc(x.ma) + '"><td class="nowrap"><b>' + esc(x.ma) + '</b></td><td>' + fDate(x.ngayTao) + '</td><td>' + esc(x.loaiDeNghi) + '</td><td>' + esc(x.hienTrang) + '</td><td>' + esc(x.phuongAn) + '</td><td>' + badge(x.trangThai) + '</td></tr>'; }).join('') + '</tbody></table></div>'
+        : '<div class="empty">Chưa có phiếu nào nhắc đến thiết bị này.</div>') + '</div>' +
+      '<div class="sec"><h3>Nhật ký thao tác trên thiết bị</h3>' +
+      (lg.length ? '<ul class="tl">' + lg.map(function (l) { return '<li><b>' + esc(l.action) + '</b> · ' + esc(l.who) + ' <span class="mut">(' + fDT(l.time) + ')</span>' + (l.note ? '<div class="note">' + esc(l.note) + '</div>' : '') + '</li>'; }).join('') + '</ul>'
+        : '<div class="mut">Chưa có thao tác nào.</div>') + '</div></div><div class="md-f"><button class="btn" data-close>Đóng</button></div>', 'm')
+      .addEventListener('click', function (e) { var tr = e.target.closest('[data-ma]'); if (tr) openDetail(tr.getAttribute('data-ma')); });
+  }).catch(fail);
+}
+</script>
